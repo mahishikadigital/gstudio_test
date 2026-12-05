@@ -1,0 +1,737 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL PRIMITIVES
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'mahishika.digital@gmail.com'
+      );
+    }
+
+    function isOrgAdmin(orgId) {
+      return isVerified() &&
+        isValidId(orgId) &&
+        exists(/databases/$(database)/documents/organisations/$(orgId)) &&
+        get(/databases/$(database)/documents/organisations/$(orgId)).data.adminUid == request.auth.uid;
+    }
+
+    function isValidTagStatus(status) {
+      return status in ['unactivated', 'active', 'paused', 'lost_mode', 'grace', 'expired', 'revoked'];
+    }
+
+    function isValidTagCategory(cat) {
+      return cat in ['vehicle', 'child'];
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATION BLUEPRINTS (Pillar 2: Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'phone', 'preferredLang', 'accountRole', 'orgId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'phone', 'preferredLang', 'accountRole', 'orgId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 24 &&
+        data.preferredLang in ['en', 'hi'] &&
+        data.accountRole in ['owner', 'org_admin', 'super_admin'] &&
+        data.orgId is string && data.orgId.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrganisation(data) {
+      return data.keys().hasAll([
+          'orgId', 'name', 'orgType', 'city', 'contactName', 'adminUid', 'planTier', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgId', 'name', 'orgType', 'city', 'contactName', 'adminUid', 'planTier', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.orgId) && data.orgId.size() <= 64 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.orgType in ['rwa', 'school', 'dealer'] &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
+        data.contactName is string && data.contactName.size() >= 2 && data.contactName.size() <= 80 &&
+        data.adminUid is string && data.adminUid.size() <= 128 &&
+        data.planTier in ['pilot', 'society_annual', 'school_campus', 'dealer_pack'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTagBatch(data) {
+      return data.keys().hasAll([
+          'batchId', 'batchCode', 'category', 'quantity', 'orgId', 'orgName', 'createdByUid', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'batchId', 'batchCode', 'category', 'quantity', 'orgId', 'orgName', 'createdByUid', 'createdAt'
+        ]) &&
+        isValidId(data.batchId) && data.batchId.size() <= 64 &&
+        data.batchCode is string && data.batchCode.size() >= 3 && data.batchCode.size() <= 32 &&
+        isValidTagCategory(data.category) &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 500 &&
+        data.orgId is string && data.orgId.size() <= 64 &&
+        data.orgName is string && data.orgName.size() <= 100 &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPublicTag(data) {
+      return data.keys().hasAll([
+          'publicToken', 'tagCode', 'category', 'status', 'ownerId', 'orgId', 'batchId',
+          'displayTitle', 'vehiclePlateLast4', 'lostModeNote', 'quietHoursActive',
+          'hasVerifiedGuardians', 'renewalExpiresAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'publicToken', 'tagCode', 'category', 'status', 'ownerId', 'orgId', 'batchId',
+          'displayTitle', 'vehiclePlateLast4', 'lostModeNote', 'quietHoursActive',
+          'hasVerifiedGuardians', 'renewalExpiresAt', 'updatedAt'
+        ]) &&
+        isValidId(data.publicToken) && data.publicToken.size() >= 6 && data.publicToken.size() <= 40 &&
+        data.tagCode is string && data.tagCode.size() >= 4 && data.tagCode.size() <= 24 &&
+        isValidTagCategory(data.category) &&
+        isValidTagStatus(data.status) &&
+        data.ownerId is string && data.ownerId.size() <= 128 &&
+        data.orgId is string && data.orgId.size() <= 64 &&
+        data.batchId is string && data.batchId.size() <= 64 &&
+        data.displayTitle is string && data.displayTitle.size() >= 2 && data.displayTitle.size() <= 80 &&
+        data.vehiclePlateLast4 is string && data.vehiclePlateLast4.size() <= 8 &&
+        data.lostModeNote is string && data.lostModeNote.size() <= 180 &&
+        data.quietHoursActive is bool &&
+        data.hasVerifiedGuardians is bool &&
+        data.renewalExpiresAt is string && data.renewalExpiresAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateTag(data) {
+      return data.keys().hasAll([
+          'publicToken', 'ownerId', 'orgId', 'activationPin', 'privateLabel',
+          'fullPlateNumber', 'ownerPhone', 'quietHoursEnabled', 'quietHoursStart',
+          'quietHoursEnd', 'showPlateLast4', 'unitAlias', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'publicToken', 'ownerId', 'orgId', 'activationPin', 'privateLabel',
+          'fullPlateNumber', 'ownerPhone', 'quietHoursEnabled', 'quietHoursStart',
+          'quietHoursEnd', 'showPlateLast4', 'unitAlias', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.publicToken) && data.publicToken.size() >= 6 && data.publicToken.size() <= 40 &&
+        data.ownerId is string && data.ownerId.size() <= 128 &&
+        data.orgId is string && data.orgId.size() <= 64 &&
+        data.activationPin is string && data.activationPin.size() >= 6 && data.activationPin.size() <= 12 &&
+        data.privateLabel is string && data.privateLabel.size() <= 80 &&
+        data.fullPlateNumber is string && data.fullPlateNumber.size() <= 24 &&
+        data.ownerPhone is string && data.ownerPhone.size() <= 24 &&
+        data.quietHoursEnabled is bool &&
+        data.quietHoursStart is string && data.quietHoursStart.size() <= 8 &&
+        data.quietHoursEnd is string && data.quietHoursEnd.size() <= 8 &&
+        data.showPlateLast4 is bool &&
+        data.unitAlias is string && data.unitAlias.size() <= 60 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrgRoster(data) {
+      return data.keys().hasAll([
+          'publicToken', 'tagCode', 'batchId', 'orgId', 'category',
+          'unitAlias', 'status', 'reminderSentCount', 'lastReminderAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'publicToken', 'tagCode', 'batchId', 'orgId', 'category',
+          'unitAlias', 'status', 'reminderSentCount', 'lastReminderAt', 'updatedAt'
+        ]) &&
+        isValidId(data.publicToken) && data.publicToken.size() >= 6 && data.publicToken.size() <= 40 &&
+        data.tagCode is string && data.tagCode.size() >= 4 && data.tagCode.size() <= 24 &&
+        data.batchId is string && data.batchId.size() >= 1 && data.batchId.size() <= 64 &&
+        data.orgId is string && data.orgId.size() >= 1 && data.orgId.size() <= 64 &&
+        isValidTagCategory(data.category) &&
+        data.unitAlias is string && data.unitAlias.size() <= 60 &&
+        isValidTagStatus(data.status) &&
+        data.reminderSentCount is int && data.reminderSentCount >= 0 && data.reminderSentCount <= 100 &&
+        data.lastReminderAt is string && data.lastReminderAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGuardian(data) {
+      return data.keys().hasAll([
+          'guardianId', 'ownerId', 'tagToken', 'name', 'relationship',
+          'maskedPhone', 'phoneLast4', 'consentStatus', 'priority', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'guardianId', 'ownerId', 'tagToken', 'name', 'relationship',
+          'maskedPhone', 'phoneLast4', 'consentStatus', 'priority', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.guardianId) && data.guardianId.size() <= 64 &&
+        isValidId(data.ownerId) &&
+        data.tagToken is string && data.tagToken.size() <= 40 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.relationship is string && data.relationship.size() >= 1 && data.relationship.size() <= 40 &&
+        data.maskedPhone is string && data.maskedPhone.size() >= 6 && data.maskedPhone.size() <= 24 &&
+        data.phoneLast4 is string && data.phoneLast4.size() == 4 &&
+        data.consentStatus in ['pending', 'accepted', 'revoked'] &&
+        data.priority is int && data.priority >= 1 && data.priority <= 4 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAlertSession(data) {
+      return data.keys().hasAll([
+          'sessionId', 'publicToken', 'tagCode', 'ownerId', 'category', 'channel',
+          'lang', 'reason', 'finderNote', 'finderPhoneMasked', 'finderFingerprint',
+          'blockKey', 'maskedBridgeNumber', 'status', 'ownerQuickReply',
+          'claimedByGuardian', 'smsFallbackTriggered', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionId', 'publicToken', 'tagCode', 'ownerId', 'category', 'channel',
+          'lang', 'reason', 'finderNote', 'finderPhoneMasked', 'finderFingerprint',
+          'blockKey', 'maskedBridgeNumber', 'status', 'ownerQuickReply',
+          'claimedByGuardian', 'smsFallbackTriggered', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.sessionId) && data.sessionId.size() >= 6 && data.sessionId.size() <= 64 &&
+        isValidId(data.publicToken) && data.publicToken.size() >= 6 && data.publicToken.size() <= 40 &&
+        data.tagCode is string && data.tagCode.size() >= 4 && data.tagCode.size() <= 24 &&
+        isValidId(data.ownerId) &&
+        isValidTagCategory(data.category) &&
+        data.channel in ['message', 'masked_call', 'child_sos'] &&
+        data.lang in ['en', 'hi'] &&
+        data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 80 &&
+        data.finderNote is string && data.finderNote.size() <= 240 &&
+        data.finderPhoneMasked is string && data.finderPhoneMasked.size() <= 24 &&
+        isValidId(data.finderFingerprint) && data.finderFingerprint.size() >= 4 && data.finderFingerprint.size() <= 64 &&
+        isValidId(data.blockKey) && data.blockKey.size() >= 6 && data.blockKey.size() <= 100 &&
+        data.maskedBridgeNumber is string && data.maskedBridgeNumber.size() <= 24 &&
+        data.status in ['whatsapp_sent', 'sms_fallback_sent', 'sos_dispatched', 'owner_replied', 'guardian_claimed', 'resolved', 'blocked'] &&
+        data.ownerQuickReply is string && data.ownerQuickReply.size() <= 160 &&
+        data.claimedByGuardian is string && data.claimedByGuardian.size() <= 60 &&
+        data.smsFallbackTriggered is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAlertStatus(data) {
+      return data.keys().hasAll([
+          'sessionId', 'ownerId', 'status', 'ownerQuickReply', 'claimedByLabel', 'smsFallbackTriggered', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionId', 'ownerId', 'status', 'ownerQuickReply', 'claimedByLabel', 'smsFallbackTriggered', 'updatedAt'
+        ]) &&
+        isValidId(data.sessionId) && data.sessionId.size() >= 6 && data.sessionId.size() <= 64 &&
+        isValidId(data.ownerId) &&
+        data.status in ['whatsapp_sent', 'sms_fallback_sent', 'sos_dispatched', 'owner_replied', 'guardian_claimed', 'resolved', 'blocked'] &&
+        data.ownerQuickReply is string && data.ownerQuickReply.size() <= 160 &&
+        data.claimedByLabel is string && data.claimedByLabel.size() <= 60 &&
+        data.smsFallbackTriggered is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSimulatedComm(data) {
+      return data.keys().hasAll([
+          'commId', 'ownerId', 'publicToken', 'sessionId', 'channel',
+          'recipientLabel', 'recipientMasked', 'summary', 'deliveryState', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'commId', 'ownerId', 'publicToken', 'sessionId', 'channel',
+          'recipientLabel', 'recipientMasked', 'summary', 'deliveryState', 'createdAt'
+        ]) &&
+        isValidId(data.commId) && data.commId.size() >= 4 && data.commId.size() <= 64 &&
+        isValidId(data.ownerId) &&
+        isValidId(data.publicToken) && data.publicToken.size() >= 6 && data.publicToken.size() <= 40 &&
+        data.sessionId is string && data.sessionId.size() <= 64 &&
+        data.channel in ['otp', 'whatsapp', 'sms_fallback', 'masked_call', 'child_sos'] &&
+        data.recipientLabel is string && data.recipientLabel.size() >= 2 && data.recipientLabel.size() <= 80 &&
+        data.recipientMasked is string && data.recipientMasked.size() >= 4 && data.recipientMasked.size() <= 32 &&
+        data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 240 &&
+        data.deliveryState in ['sent', 'delivered', 'fallback_triggered', 'connected'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAbuseReport(data) {
+      return data.keys().hasAll([
+          'reportId', 'ownerId', 'publicToken', 'tagCode', 'sessionId',
+          'finderFingerprint', 'reason', 'notes', 'status', 'adminAction', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'reportId', 'ownerId', 'publicToken', 'tagCode', 'sessionId',
+          'finderFingerprint', 'reason', 'notes', 'status', 'adminAction', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.reportId) && data.reportId.size() >= 4 && data.reportId.size() <= 64 &&
+        isValidId(data.ownerId) &&
+        isValidId(data.publicToken) && data.publicToken.size() >= 6 && data.publicToken.size() <= 40 &&
+        data.tagCode is string && data.tagCode.size() >= 4 && data.tagCode.size() <= 24 &&
+        data.sessionId is string && data.sessionId.size() >= 4 && data.sessionId.size() <= 64 &&
+        isValidId(data.finderFingerprint) && data.finderFingerprint.size() >= 4 && data.finderFingerprint.size() <= 64 &&
+        data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 80 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.status in ['open', 'investigating', 'resolved', 'dismissed'] &&
+        data.adminAction is string && data.adminAction.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBlockRule(data) {
+      return data.keys().hasAll([
+          'blockKey', 'scope', 'publicToken', 'finderFingerprint', 'ownerId', 'reason', 'active', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'blockKey', 'scope', 'publicToken', 'finderFingerprint', 'ownerId', 'reason', 'active', 'createdAt'
+        ]) &&
+        isValidId(data.blockKey) && data.blockKey.size() >= 6 && data.blockKey.size() <= 100 &&
+        data.scope in ['tag', 'global'] &&
+        data.publicToken is string && data.publicToken.size() <= 40 &&
+        isValidId(data.finderFingerprint) && data.finderFingerprint.size() >= 4 && data.finderFingerprint.size() <= 64 &&
+        isValidId(data.ownerId) &&
+        data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 120 &&
+        data.active is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // COLLECTION RULES
+    // =========================================================================
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(uid) && isAdmin();
+    }
+
+    // PII-isolated user profile documents
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwner(userId) && incoming().accountRole == 'owner' && incoming().orgId == '') ||
+          isAdmin()
+        );
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().accountRole == existing().accountRole &&
+            incoming().orgId == existing().orgId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'preferredLang', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // B2B Partner Organisations
+    match /organisations/{orgId} {
+      allow get: if isValidId(orgId) && (isAdmin() || (isVerified() && existing().adminUid == request.auth.uid));
+      allow list: if isVerified() && (isAdmin() || resource.data.adminUid == request.auth.uid);
+      allow create: if isValidId(orgId) &&
+        isAdmin() &&
+        isValidOrganisation(incoming()) &&
+        incoming().orgId == orgId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(orgId) &&
+        isValidOrganisation(incoming()) &&
+        incoming().orgId == existing().orgId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isVerified() &&
+            existing().adminUid == request.auth.uid &&
+            incoming().adminUid == existing().adminUid &&
+            incoming().planTier == existing().planTier &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'city', 'contactName', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(orgId) && isAdmin();
+    }
+
+    // QR Manufacturing Batches
+    match /tagBatches/{batchId} {
+      allow get: if isValidId(batchId) && (isAdmin() || (existing().orgId != '' && isOrgAdmin(existing().orgId)));
+      allow list: if isVerified() && (isAdmin() || (resource.data.orgId != '' && isOrgAdmin(resource.data.orgId)));
+      allow create: if isValidId(batchId) &&
+        isAdmin() &&
+        isValidTagBatch(incoming()) &&
+        incoming().batchId == batchId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if isValidId(batchId) && isAdmin();
+    }
+
+    // Zero-PII Public Scan Projection (get by exact non-sequential token only; never public list!)
+    match /publicTags/{publicToken} {
+      allow get: if isValidId(publicToken);
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        (resource.data.orgId != '' && isOrgAdmin(resource.data.orgId))
+      );
+      allow create: if isValidId(publicToken) &&
+        isVerified() &&
+        isValidPublicTag(incoming()) &&
+        incoming().publicToken == publicToken &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerId == request.auth.uid &&
+            incoming().orgId == '' &&
+            incoming().status == 'active'
+          )
+        );
+      allow update: if isValidId(publicToken) &&
+        isVerified() &&
+        isValidPublicTag(incoming()) &&
+        incoming().publicToken == existing().publicToken &&
+        incoming().tagCode == existing().tagCode &&
+        incoming().category == existing().category &&
+        incoming().batchId == existing().batchId &&
+        incoming().orgId == existing().orgId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          // Action 1: Owner activates an unclaimed tag (verified atomically with tagPrivate PIN check)
+          (
+            existing().status == 'unactivated' &&
+            existing().ownerId == '' &&
+            incoming().ownerId == request.auth.uid &&
+            incoming().status == 'active' &&
+            getAfter(/databases/$(database)/documents/tagPrivate/$(publicToken)).data.ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerId', 'status', 'displayTitle', 'vehiclePlateLast4',
+              'quietHoursActive', 'hasVerifiedGuardians', 'renewalExpiresAt', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Owner updates live safety/privacy configuration
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status != 'revoked' &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().status in ['active', 'paused', 'lost_mode', 'grace'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'displayTitle', 'vehiclePlateLast4', 'lostModeNote',
+              'quietHoursActive', 'hasVerifiedGuardians', 'renewalExpiresAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(publicToken) && isAdmin();
+    }
+
+    // Owner-isolated Private Tag Configuration (NEVER readable by Finders or B2B Org Admins)
+    match /tagPrivate/{publicToken} {
+      allow get: if isValidId(publicToken) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(publicToken) &&
+        isVerified() &&
+        isValidPrivateTag(incoming()) &&
+        incoming().publicToken == publicToken &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (incoming().ownerId == request.auth.uid && incoming().orgId == '')
+        );
+      allow update: if isValidId(publicToken) &&
+        isVerified() &&
+        isValidPrivateTag(incoming()) &&
+        incoming().publicToken == existing().publicToken &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().orgId == existing().orgId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          // Action 1: Owner claims unactivated tag by supplying matching 6-digit scratch PIN
+          (
+            existing().ownerId == '' &&
+            incoming().ownerId == request.auth.uid &&
+            incoming().activationPin == existing().activationPin &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerId', 'privateLabel', 'fullPlateNumber', 'ownerPhone',
+              'quietHoursEnabled', 'quietHoursStart', 'quietHoursEnd', 'showPlateLast4', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Owner edits private settings
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().activationPin == existing().activationPin &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'privateLabel', 'fullPlateNumber', 'ownerPhone',
+              'quietHoursEnabled', 'quietHoursStart', 'quietHoursEnd', 'showPlateLast4', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(publicToken) && isAdmin();
+    }
+
+    // B2B Anonymized Rollout Roster (Zero resident/parent PII)
+    match /orgRoster/{publicToken} {
+      allow get: if isValidId(publicToken) && (isAdmin() || isOrgAdmin(existing().orgId));
+      allow list: if isVerified() && (isAdmin() || isOrgAdmin(resource.data.orgId));
+      allow create: if isValidId(publicToken) &&
+        isAdmin() &&
+        isValidOrgRoster(incoming()) &&
+        incoming().publicToken == publicToken &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(publicToken) &&
+        isVerified() &&
+        isValidOrgRoster(incoming()) &&
+        incoming().publicToken == existing().publicToken &&
+        incoming().tagCode == existing().tagCode &&
+        incoming().batchId == existing().batchId &&
+        incoming().orgId == existing().orgId &&
+        incoming().category == existing().category &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          // Action 1: Org Admin assigns flat/student alias or records distribution reminder
+          (
+            isOrgAdmin(existing().orgId) &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['unitAlias', 'reminderSentCount', 'lastReminderAt', 'updatedAt'])
+          ) ||
+          // Action 2: Owner activating an org tag syncs status atomically
+          (
+            getAfter(/databases/$(database)/documents/publicTags/$(publicToken)).data.ownerId == request.auth.uid &&
+            incoming().status in ['active', 'paused', 'lost_mode', 'grace'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(publicToken) && isAdmin();
+    }
+
+    // Emergency Family Guardians
+    match /guardians/{guardianId} {
+      allow get: if isValidId(guardianId) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(guardianId) &&
+        isVerified() &&
+        isValidGuardian(incoming()) &&
+        incoming().guardianId == guardianId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(guardianId) &&
+        isVerified() &&
+        isValidGuardian(incoming()) &&
+        incoming().guardianId == existing().guardianId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'relationship', 'maskedPhone', 'phoneLast4', 'consentStatus', 'priority', 'tagToken', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(guardianId) && isVerified() && (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    // Finder Alert Sessions, Masked Calls & Child SOS
+    match /alertSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+      // Unauthenticated Finders may create an alert ONLY for an existing active/lost_mode/grace tag
+      // AND ONLY if not blocked by a matching blockRules document.
+      allow create: if isValidId(sessionId) &&
+        isValidAlertSession(incoming()) &&
+        incoming().sessionId == sessionId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().status in ['whatsapp_sent', 'sos_dispatched'] &&
+        incoming().ownerQuickReply == '' &&
+        incoming().claimedByGuardian == '' &&
+        incoming().smsFallbackTriggered == false &&
+        incoming().blockKey == incoming().publicToken + '_' + incoming().finderFingerprint &&
+        exists(/databases/$(database)/documents/publicTags/$(incoming().publicToken)) &&
+        get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.ownerId == incoming().ownerId &&
+        get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.status in ['active', 'lost_mode', 'grace'] &&
+        !exists(/databases/$(database)/documents/blockRules/$(incoming().blockKey)) &&
+        !exists(/databases/$(database)/documents/blockRules/$('global_' + incoming().finderFingerprint));
+      allow update: if isValidId(sessionId) &&
+        isValidAlertSession(incoming()) &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().publicToken == existing().publicToken &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          // Action 1: Owner quick reply, guardian claim, resolve, or block
+          (
+            isVerified() &&
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'ownerQuickReply', 'claimedByGuardian', 'smsFallbackTriggered', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: 60-second simulated SMS fallback escalation when unacknowledged
+          (
+            existing().status == 'whatsapp_sent' &&
+            existing().smsFallbackTriggered == false &&
+            incoming().status == 'sms_fallback_sent' &&
+            incoming().smsFallbackTriggered == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'smsFallbackTriggered', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(sessionId) && isAdmin();
+    }
+
+    // Zero-PII Live Reply Projection readable by exact sessionId only (never listable)
+    match /alertStatus/{sessionId} {
+      allow get: if isValidId(sessionId);
+      allow list: if false;
+      allow create: if isValidId(sessionId) &&
+        isValidAlertStatus(incoming()) &&
+        incoming().sessionId == sessionId &&
+        incoming().updatedAt == request.time &&
+        incoming().status in ['whatsapp_sent', 'sos_dispatched'] &&
+        existsAfter(/databases/$(database)/documents/alertSessions/$(sessionId));
+      allow update: if isValidId(sessionId) &&
+        isValidAlertStatus(incoming()) &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isVerified() &&
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'ownerQuickReply', 'claimedByLabel', 'smsFallbackTriggered', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'whatsapp_sent' &&
+            incoming().status == 'sms_fallback_sent' &&
+            incoming().smsFallbackTriggered == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'smsFallbackTriggered', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(sessionId) && isAdmin();
+    }
+
+    // Persisted Simulated Communications Log (OTP, WhatsApp, SMS Fallback, Masked Call)
+    match /simulatedComms/{commId} {
+      allow get: if isValidId(commId) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(commId) &&
+        isValidSimulatedComm(incoming()) &&
+        incoming().commId == commId &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/publicTags/$(incoming().publicToken)) &&
+        get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.ownerId == incoming().ownerId;
+      allow update, delete: if isValidId(commId) && isAdmin();
+    }
+
+    // Owner Abuse Reports & Admin Moderation Queue
+    match /abuseReports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(reportId) &&
+        isVerified() &&
+        isValidAbuseReport(incoming()) &&
+        incoming().reportId == reportId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().adminAction == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) &&
+        isAdmin() &&
+        isValidAbuseReport(incoming()) &&
+        incoming().reportId == existing().reportId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminAction', 'updatedAt']);
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // Per-Tag and Global Finder Block Rules
+    match /blockRules/{blockKey} {
+      allow get: if isValidId(blockKey) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(blockKey) &&
+        isVerified() &&
+        isValidBlockRule(incoming()) &&
+        incoming().blockKey == blockKey &&
+        incoming().createdAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().scope == 'tag' &&
+            incoming().ownerId == request.auth.uid &&
+            incoming().blockKey == incoming().publicToken + '_' + incoming().finderFingerprint &&
+            exists(/databases/$(database)/documents/publicTags/$(incoming().publicToken)) &&
+            get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.ownerId == request.auth.uid
+          )
+        );
+      allow update: if isValidId(blockKey) &&
+        isVerified() &&
+        isValidBlockRule(incoming()) &&
+        incoming().blockKey == existing().blockKey &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'reason'])
+          )
+        );
+      allow delete: if isValidId(blockKey) && isVerified() && (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+  }
+}

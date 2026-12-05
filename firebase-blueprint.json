@@ -1,0 +1,295 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account profile with strict owner-only PII isolation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "preferredLang": { "type": "string", "enum": ["en", "hi"] },
+        "accountRole": { "type": "string", "enum": ["owner", "org_admin", "super_admin"] },
+        "orgId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "phone", "preferredLang", "accountRole", "orgId", "createdAt", "updatedAt"]
+    },
+    "Organisation": {
+      "title": "Organisation",
+      "description": "B2B institutional partner such as a Housing Society (RWA), School, or Vehicle Dealer.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "orgType": { "type": "string", "enum": ["rwa", "school", "dealer"] },
+        "city": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "contactName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "planTier": { "type": "string", "enum": ["pilot", "society_annual", "school_campus", "dealer_pack"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "name", "orgType", "city", "contactName", "adminUid", "planTier", "createdAt", "updatedAt"]
+    },
+    "TagBatch": {
+      "title": "TagBatch",
+      "description": "Manufacturing batch of non-sequential physical QR tags.",
+      "type": "object",
+      "properties": {
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "batchCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "category": { "type": "string", "enum": ["vehicle", "child"] },
+        "quantity": { "type": "number" },
+        "orgId": { "type": "string", "maxLength": 64 },
+        "orgName": { "type": "string", "maxLength": 100 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["batchId", "batchCode", "category", "quantity", "orgId", "orgName", "createdByUid", "createdAt"]
+    },
+    "PublicTag": {
+      "title": "PublicTag",
+      "description": "Zero-PII public scan projection of a physical QR tag addressable only by exact non-sequential token.",
+      "type": "object",
+      "properties": {
+        "publicToken": { "type": "string", "minLength": 6, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tagCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "category": { "type": "string", "enum": ["vehicle", "child"] },
+        "status": { "type": "string", "enum": ["unactivated", "active", "paused", "lost_mode", "grace", "expired", "revoked"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "orgId": { "type": "string", "maxLength": 64 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "displayTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "vehiclePlateLast4": { "type": "string", "maxLength": 8 },
+        "lostModeNote": { "type": "string", "maxLength": 180 },
+        "quietHoursActive": { "type": "boolean" },
+        "hasVerifiedGuardians": { "type": "boolean" },
+        "renewalExpiresAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["publicToken", "tagCode", "category", "status", "ownerId", "orgId", "batchId", "displayTitle", "vehiclePlateLast4", "lostModeNote", "quietHoursActive", "hasVerifiedGuardians", "renewalExpiresAt", "updatedAt"]
+    },
+    "PrivateTag": {
+      "title": "PrivateTag",
+      "description": "Owner-isolated private settings, activation PIN, and personal tag labels never exposed to finders or B2B org admins.",
+      "type": "object",
+      "properties": {
+        "publicToken": { "type": "string", "minLength": 6, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "orgId": { "type": "string", "maxLength": 64 },
+        "activationPin": { "type": "string", "minLength": 6, "maxLength": 12 },
+        "privateLabel": { "type": "string", "maxLength": 80 },
+        "fullPlateNumber": { "type": "string", "maxLength": 24 },
+        "ownerPhone": { "type": "string", "maxLength": 24 },
+        "quietHoursEnabled": { "type": "boolean" },
+        "quietHoursStart": { "type": "string", "maxLength": 8 },
+        "quietHoursEnd": { "type": "string", "maxLength": 8 },
+        "showPlateLast4": { "type": "boolean" },
+        "unitAlias": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["publicToken", "ownerId", "orgId", "activationPin", "privateLabel", "fullPlateNumber", "ownerPhone", "quietHoursEnabled", "quietHoursStart", "quietHoursEnd", "showPlateLast4", "unitAlias", "createdAt", "updatedAt"]
+    },
+    "OrgRosterEntry": {
+      "title": "OrgRosterEntry",
+      "description": "Anonymized B2B distribution and activation roster mapping tags to org-owned flat or student aliases without resident PII.",
+      "type": "object",
+      "properties": {
+        "publicToken": { "type": "string", "minLength": 6, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tagCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "category": { "type": "string", "enum": ["vehicle", "child"] },
+        "unitAlias": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["unactivated", "active", "paused", "lost_mode", "grace", "expired", "revoked"] },
+        "reminderSentCount": { "type": "number" },
+        "lastReminderAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["publicToken", "tagCode", "batchId", "orgId", "category", "unitAlias", "status", "reminderSentCount", "lastReminderAt", "updatedAt"]
+    },
+    "Guardian": {
+      "title": "Guardian",
+      "description": "Emergency family guardian linked to an owner account with explicit consent tracking.",
+      "type": "object",
+      "properties": {
+        "guardianId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tagToken": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "relationship": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "maskedPhone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "phoneLast4": { "type": "string", "minLength": 4, "maxLength": 4 },
+        "consentStatus": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "priority": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["guardianId", "ownerId", "tagToken", "name", "relationship", "maskedPhone", "phoneLast4", "consentStatus", "priority", "createdAt", "updatedAt"]
+    },
+    "AlertSession": {
+      "title": "AlertSession",
+      "description": "Finder-initiated alert, masked call, or Child SOS session with escalation and quick-reply state.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publicToken": { "type": "string", "minLength": 6, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tagCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "enum": ["vehicle", "child"] },
+        "channel": { "type": "string", "enum": ["message", "masked_call", "child_sos"] },
+        "lang": { "type": "string", "enum": ["en", "hi"] },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "finderNote": { "type": "string", "maxLength": 240 },
+        "finderPhoneMasked": { "type": "string", "maxLength": 24 },
+        "finderFingerprint": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockKey": { "type": "string", "minLength": 6, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "maskedBridgeNumber": { "type": "string", "maxLength": 24 },
+        "status": { "type": "string", "enum": ["whatsapp_sent", "sms_fallback_sent", "sos_dispatched", "owner_replied", "guardian_claimed", "resolved", "blocked"] },
+        "ownerQuickReply": { "type": "string", "maxLength": 160 },
+        "claimedByGuardian": { "type": "string", "maxLength": 60 },
+        "smsFallbackTriggered": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "publicToken", "tagCode", "ownerId", "category", "channel", "lang", "reason", "finderNote", "finderPhoneMasked", "finderFingerprint", "blockKey", "maskedBridgeNumber", "status", "ownerQuickReply", "claimedByGuardian", "smsFallbackTriggered", "createdAt", "updatedAt"]
+    },
+    "AlertPublicStatus": {
+      "title": "AlertPublicStatus",
+      "description": "Zero-PII live reply status projection readable by exact random sessionId so a finder sees owner quick replies or guardian claim confirmation.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["whatsapp_sent", "sms_fallback_sent", "sos_dispatched", "owner_replied", "guardian_claimed", "resolved", "blocked"] },
+        "ownerQuickReply": { "type": "string", "maxLength": 160 },
+        "claimedByLabel": { "type": "string", "maxLength": 60 },
+        "smsFallbackTriggered": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "ownerId", "status", "ownerQuickReply", "claimedByLabel", "smsFallbackTriggered", "updatedAt"]
+    },
+    "SimulatedComm": {
+      "title": "SimulatedComm",
+      "description": "Persisted log of simulated OTP, WhatsApp, SMS fallback, and masked telephony events for interactive verification.",
+      "type": "object",
+      "properties": {
+        "commId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "publicToken": { "type": "string", "minLength": 6, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "channel": { "type": "string", "enum": ["otp", "whatsapp", "sms_fallback", "masked_call", "child_sos"] },
+        "recipientLabel": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "recipientMasked": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "deliveryState": { "type": "string", "enum": ["sent", "delivered", "fallback_triggered", "connected"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commId", "ownerId", "publicToken", "sessionId", "channel", "recipientLabel", "recipientMasked", "summary", "deliveryState", "createdAt"]
+    },
+    "AbuseReport": {
+      "title": "AbuseReport",
+      "description": "Owner-filed harassment or misuse report reviewed in the Super Admin moderation queue.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "publicToken": { "type": "string", "minLength": 6, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tagCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "sessionId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "finderFingerprint": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["open", "investigating", "resolved", "dismissed"] },
+        "adminAction": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "ownerId", "publicToken", "tagCode", "sessionId", "finderFingerprint", "reason", "notes", "status", "adminAction", "createdAt", "updatedAt"]
+    },
+    "BlockRule": {
+      "title": "BlockRule",
+      "description": "Per-tag or global finder block rule enforced at scan/alert creation time.",
+      "type": "object",
+      "properties": {
+        "blockKey": { "type": "string", "minLength": 6, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["tag", "global"] },
+        "publicToken": { "type": "string", "maxLength": 40 },
+        "finderFingerprint": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockKey", "scope", "publicToken", "finderFingerprint", "ownerId", "reason", "active", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Platform super admin registry document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile documents containing private contact details."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authoritative Super Admin allowlist documents."
+    },
+    "/organisations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organisation" },
+      "description": "B2B institutional partner organisations (RWAs, Schools, Dealers)."
+    },
+    "/tagBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/TagBatch" },
+      "description": "Manufactured QR tag batches generated by Super Admins."
+    },
+    "/publicTags/{publicToken}": {
+      "schema": { "$ref": "#/entities/PublicTag" },
+      "description": "Zero-PII public scan projection addressable by exact non-sequential token only."
+    },
+    "/tagPrivate/{publicToken}": {
+      "schema": { "$ref": "#/entities/PrivateTag" },
+      "description": "Owner-only private tag settings, phone numbers, labels, and activation PINs."
+    },
+    "/orgRoster/{publicToken}": {
+      "schema": { "$ref": "#/entities/OrgRosterEntry" },
+      "description": "Anonymized B2B rollout roster tracking unit/student aliases without exposing resident PII."
+    },
+    "/guardians/{guardianId}": {
+      "schema": { "$ref": "#/entities/Guardian" },
+      "description": "Emergency guardians linked to owner accounts with consent status."
+    },
+    "/alertSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AlertSession" },
+      "description": "Finder alerts, masked calls, and Child SOS sessions scoped to tag owners and admins."
+    },
+    "/alertStatus/{sessionId}": {
+      "schema": { "$ref": "#/entities/AlertPublicStatus" },
+      "description": "Zero-PII live status projection readable by exact sessionId for finder confirmation updates."
+    },
+    "/simulatedComms/{commId}": {
+      "schema": { "$ref": "#/entities/SimulatedComm" },
+      "description": "Persisted simulated OTP, WhatsApp, SMS fallback, and masked call delivery logs."
+    },
+    "/abuseReports/{reportId}": {
+      "schema": { "$ref": "#/entities/AbuseReport" },
+      "description": "Owner-submitted harassment/abuse reports moderated by Super Admins."
+    },
+    "/blockRules/{blockKey}": {
+      "schema": { "$ref": "#/entities/BlockRule" },
+      "description": "Per-tag and global finder block rules enforced during alert creation."
+    }
+  }
+}
