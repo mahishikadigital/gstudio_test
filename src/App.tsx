@@ -282,7 +282,23 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in was cancelled or blocked.');
+      const code = (err as { code?: string })?.code || '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Sign-in is blocked on "${host}" because this domain is not allowlisted in Firebase yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, then retry.`,
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.',
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Sign-in popup was closed before completing login.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Network error while contacting Google Sign-In. Check your connection and try again.');
+      } else {
+        setAuthError('Unable to complete Google Sign-In right now. Please try again.');
+      }
     } finally {
       setSigningIn(false);
     }
