@@ -323,6 +323,33 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidTagOrder(data) {
+      return data.keys().hasAll([
+          'orderId', 'buyerUid', 'buyerName', 'buyerPhoneMasked', 'deliveryCity',
+          'packType', 'quantity', 'amountInr', 'paymentMethod', 'paymentRef',
+          'status', 'issuedTokens', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'buyerUid', 'buyerName', 'buyerPhoneMasked', 'deliveryCity',
+          'packType', 'quantity', 'amountInr', 'paymentMethod', 'paymentRef',
+          'status', 'issuedTokens', 'createdAt'
+        ]) &&
+        isValidId(data.orderId) && data.orderId.size() >= 4 && data.orderId.size() <= 64 &&
+        isValidId(data.buyerUid) &&
+        data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 80 &&
+        data.buyerPhoneMasked is string && data.buyerPhoneMasked.size() >= 4 && data.buyerPhoneMasked.size() <= 24 &&
+        data.deliveryCity is string && data.deliveryCity.size() >= 2 && data.deliveryCity.size() <= 60 &&
+        data.packType in ['vehicle_single', 'child_single', 'family_combo'] &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 2 &&
+        data.amountInr is int && data.amountInr >= 99 && data.amountInr <= 10000 &&
+        data.paymentMethod in ['upi', 'card', 'netbanking'] &&
+        data.paymentRef is string && data.paymentRef.size() >= 4 && data.paymentRef.size() <= 40 &&
+        data.status in ['paid', 'refunded'] &&
+        data.issuedTokens is list && data.issuedTokens.size() >= 1 && data.issuedTokens.size() <= 2 &&
+        data.issuedTokens[0] is string && data.issuedTokens[0].size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
     // =========================================================================
     // COLLECTION RULES
     // =========================================================================
@@ -424,7 +451,13 @@ service cloud.firestore {
           (
             incoming().ownerId == request.auth.uid &&
             incoming().orgId == '' &&
-            incoming().status == 'active'
+            (
+              incoming().status == 'active' ||
+              (
+                incoming().status == 'unactivated' &&
+                existsAfter(/databases/$(database)/documents/orders/$(incoming().batchId))
+              )
+            )
           )
         );
       allow update: if isValidId(publicToken) &&
@@ -438,10 +471,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          // Action 1: Owner activates an unclaimed tag (verified atomically with tagPrivate PIN check)
+          // Action 1: Owner activates an unclaimed or freshly purchased unactivated tag
           (
             existing().status == 'unactivated' &&
-            existing().ownerId == '' &&
+            (existing().ownerId == '' || existing().ownerId == request.auth.uid) &&
             incoming().ownerId == request.auth.uid &&
             incoming().status == 'active' &&
             getAfter(/databases/$(database)/documents/tagPrivate/$(publicToken)).data.ownerId == request.auth.uid &&
@@ -488,9 +521,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          // Action 1: Owner claims unactivated tag by supplying matching 6-digit scratch PIN
+          // Action 1: Owner claims unactivated or freshly purchased tag by supplying matching 6-digit scratch PIN
           (
-            existing().ownerId == '' &&
+            (existing().ownerId == '' || existing().ownerId == request.auth.uid) &&
             incoming().ownerId == request.auth.uid &&
             incoming().activationPin == existing().activationPin &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -732,6 +765,27 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(blockKey) && isVerified() && (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    // Paid QR Tag Purchase Orders
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (isAdmin() || existing().buyerUid == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.buyerUid == request.auth.uid);
+      allow create: if isValidId(orderId) &&
+        isVerified() &&
+        isValidTagOrder(incoming()) &&
+        incoming().orderId == orderId &&
+        incoming().buyerUid == request.auth.uid &&
+        incoming().status == 'paid' &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(orderId) &&
+        isAdmin() &&
+        isValidTagOrder(incoming()) &&
+        incoming().orderId == existing().orderId &&
+        incoming().buyerUid == existing().buyerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(orderId) && isAdmin();
     }
   }
 }

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Car,
   Baby,
-  Plus,
   QrCode,
   ShieldAlert,
   Users,
@@ -16,6 +16,9 @@ import {
   RefreshCw,
   Clock,
   Trash2,
+  ShoppingBag,
+  ArrowRight,
+  Receipt,
 } from 'lucide-react';
 import type {
   AlertSession,
@@ -24,19 +27,20 @@ import type {
   PrivateTag,
   PublicTag,
   TagCategory,
+  TagOrder,
   TagStatus,
 } from '../types/qrscan';
 import {
   addFamilyGuardian,
   blockFinderAndReportAbuse,
   claimChildSosSession,
-  createPersonalTag,
   removeBlockRule,
   removeFamilyGuardian,
   renewTagSubscription,
   resolveAlertSession,
   sendOwnerQuickReply,
   setGuardianConsentStatus,
+  TAG_PACK_CATALOG,
   updateTagConfiguration,
 } from '../lib/qrscanService';
 import {
@@ -46,21 +50,31 @@ import {
   TagStatusText,
 } from './StatusText';
 import { TagActivationFlow } from './TagActivationFlow';
+import { BuyTagCheckout } from './BuyTagCheckout';
+
+export type OwnerSection =
+  | 'family-tags'
+  | 'alert-history'
+  | 'guardians'
+  | 'blocked-devices'
+  | 'buy-tag'
+  | 'activate';
 
 interface Props {
+  section: OwnerSection;
   uid: string;
+  userName: string;
   userPhone: string;
   publicTags: PublicTag[];
   privateMap: Record<string, PrivateTag>;
   guardians: Guardian[];
   alerts: AlertSession[];
   blockRules: BlockRule[];
+  orders: TagOrder[];
   onRefresh: () => Promise<void>;
   onPreviewTagInFinder: (tag: PublicTag) => void;
   onNotify: (msg: string) => void;
 }
-
-type OwnerTab = 'tags' | 'alerts' | 'guardians' | 'blocked';
 
 const QUICK_REPLIES = [
   'Coming in 5 mins, sorry for the inconvenience.',
@@ -69,23 +83,26 @@ const QUICK_REPLIES = [
 ];
 
 export function OwnerDashboard({
+  section,
   uid,
+  userName,
   userPhone,
   publicTags,
   privateMap,
   guardians,
   alerts,
   blockRules,
+  orders,
   onRefresh,
   onPreviewTagInFinder,
   onNotify,
 }: Props) {
-  const [tab, setTab] = useState<OwnerTab>('tags');
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'all' | TagCategory>('all');
   const [selectedToken, setSelectedToken] = useState<string>(publicTags[0]?.publicToken || '');
-  const [showActivateModal, setShowActivateModal] = useState(false);
-  const [showNewTagForm, setShowNewTagForm] = useState(false);
 
   // Selected Tag editor state
   const selectedTag = useMemo(
@@ -107,13 +124,6 @@ export function OwnerDashboard({
   const [editPhone, setEditPhone] = useState(userPhone);
   const [savingTag, setSavingTag] = useState(false);
 
-  // Create personal tag form state
-  const [newCat, setNewCat] = useState<TagCategory>('vehicle');
-  const [newPrivateLabel, setNewPrivateLabel] = useState('');
-  const [newPublicTitle, setNewPublicTitle] = useState('');
-  const [newPlate, setNewPlate] = useState('');
-  const [creatingTag, setCreatingTag] = useState(false);
-
   // Guardian form state
   const [gName, setGName] = useState('');
   const [gRel, setGRel] = useState('Spouse');
@@ -122,6 +132,17 @@ export function OwnerDashboard({
 
   // Custom quick reply input keyed by sessionId
   const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
+
+  // Activation prefill from URL or clicking a pending paid tag
+  const [activateTokenPrefill, setActivateTokenPrefill] = useState('');
+  const [activatePinPrefill, setActivatePinPrefill] = useState('');
+
+  useEffect(() => {
+    const qTok = searchParams.get('token') || '';
+    const qPin = searchParams.get('pin') || '';
+    if (qTok) setActivateTokenPrefill(qTok);
+    if (qPin) setActivatePinPrefill(qPin);
+  }, [searchParams]);
 
   useEffect(() => {
     if (!selectedTag) return;
@@ -155,6 +176,11 @@ export function OwnerDashboard({
       );
     });
   }, [publicTags, privateMap, catFilter, search]);
+
+  const unactivatedOwnedTags = useMemo(
+    () => publicTags.filter((t) => t.status === 'unactivated'),
+    [publicTags],
+  );
 
   const activeCount = publicTags.filter((t) => t.status === 'active' || t.status === 'lost_mode').length;
   const graceCount = publicTags.filter((t) => t.status === 'grace' || t.status === 'expired').length;
@@ -191,32 +217,6 @@ export function OwnerDashboard({
     }
   };
 
-  const handleCreatePersonalTag = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newPrivateLabel.trim()) return;
-    setCreatingTag(true);
-    try {
-      const tok = await createPersonalTag({
-        uid,
-        category: newCat,
-        privateLabel: newPrivateLabel,
-        displayTitle: newCat === 'child' ? 'Verified Child Safety Tag' : newPublicTitle || newPrivateLabel,
-        fullPlateNumber: newPlate,
-        showPlateLast4: true,
-        ownerPhone: userPhone,
-      });
-      setNewPrivateLabel('');
-      setNewPublicTitle('');
-      setNewPlate('');
-      setShowNewTagForm(false);
-      await onRefresh();
-      setSelectedToken(tok);
-      onNotify('Created new personal safety tag.');
-    } finally {
-      setCreatingTag(false);
-    }
-  };
-
   const handleAddGuardian = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!gName.trim() || !gPhone.trim()) return;
@@ -243,241 +243,131 @@ export function OwnerDashboard({
     }
   };
 
-  const scanUrl = selectedTag
-    ? `${window.location.origin}/?scan=${selectedTag.publicToken}`
-    : '';
+  const scanUrl = selectedTag ? `${window.location.origin}/t/${selectedTag.publicToken}` : '';
 
-  return (
-    <div className="space-y-6">
-      {/* Pending Guardian Consent Warning Banner (Product Gap #5) */}
-      {pendingGuardians.length > 0 && (
-        <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-xs text-amber-900">
-            <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
-            <span>
-              <strong>{pendingGuardians.length} guardian invite pending consent</strong> ({pendingGuardians.map((g) => g.name).join(', ')}). Child SOS alerts route only to verified guardians plus 112 / 1098 until accepted.
-            </span>
+  // =========================================================================
+  // ROUTE: /owner/family-tags
+  // =========================================================================
+  if (section === 'family-tags') {
+    return (
+      <div className="space-y-6">
+        {/* Page Header + Primary Owner Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-bold text-slate-900">Family Tags</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Manage live vehicle and child QR tags, privacy locks, Lost Mode, and annual renewals.
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setTab('guardians')}
-            className="text-xs font-semibold text-amber-900 underline underline-offset-2 whitespace-nowrap"
-          >
-            Review Guardians
-          </button>
-        </div>
-      )}
-
-      {/* KPI Strip (Single-Elevation, Tabular Numerals) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
-        <div className="p-4 sm:p-5">
-          <div className="text-xs text-slate-500">Active Family Tags</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-              {activeCount}
-            </span>
-            <span className="text-xs text-slate-500">of {publicTags.length} linked</span>
-          </div>
-        </div>
-        <div className="p-4 sm:p-5">
-          <div className="text-xs text-slate-500">Verified Guardians</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-              {acceptedGuardians.length}
-            </span>
-            <span className="text-xs text-slate-500">
-              {pendingGuardians.length > 0 ? `· ${pendingGuardians.length} pending` : '· Max 4'}
-            </span>
-          </div>
-        </div>
-        <div className="p-4 sm:p-5">
-          <div className="text-xs text-slate-500">Open Alerts</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span
-              className={`font-display text-2xl font-bold tabular-nums ${
-                openAlerts.length > 0 ? 'text-red-700' : 'text-slate-900'
-              }`}
+          <div className="flex items-center gap-2">
+            <Link
+              to="/owner/activate"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              {openAlerts.length}
-            </span>
-            <span className="text-xs text-slate-500">· {alerts.length} total logged</span>
+              <QrCode className="w-3.5 h-3.5 text-teal-700" />
+              Activate Sticker
+            </Link>
+            <Link
+              to="/owner/buy-tag"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              Buy New Tag
+            </Link>
           </div>
         </div>
-        <div className="p-4 sm:p-5">
-          <div className="text-xs text-slate-500">Renewals / Grace</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span
-              className={`font-display text-2xl font-bold tabular-nums ${
-                graceCount > 0 ? 'text-amber-700' : 'text-slate-900'
-              }`}
+
+        {/* Pending Paid Tags Ready for Activation Callout */}
+        {unactivatedOwnedTags.length > 0 && (
+          <div className="px-4 py-3.5 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-teal-950">
+              <QrCode className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>
+                <strong>
+                  {unactivatedOwnedTags.length} paid {unactivatedOwnedTags.length > 1 ? 'tags' : 'tag'} pending activation
+                </strong>{' '}
+                — complete the 2-minute setup to enable live scans and alerts.
+              </span>
+            </div>
+            <Link
+              to={`/owner/activate?token=${encodeURIComponent(unactivatedOwnedTags[0].publicToken)}&pin=${encodeURIComponent(privateMap[unactivatedOwnedTags[0].publicToken]?.activationPin || '')}`}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-900 underline underline-offset-2 whitespace-nowrap"
             >
-              {graceCount}
-            </span>
-            <span className="text-xs text-slate-500">· 30-day safety grace</span>
+              Activate {unactivatedOwnedTags[0].tagCode}
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
-        </div>
-      </div>
+        )}
 
-      {/* Sub-navigation & Primary Owner Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
-          {(
-            [
-              { id: 'tags', label: 'Family Tags', count: publicTags.length },
-              { id: 'alerts', label: 'Alert History', count: alerts.length },
-              { id: 'guardians', label: 'Guardians', count: guardians.length },
-              { id: 'blocked', label: 'Blocked Devices', count: blockRules.length },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                tab === item.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+        {/* Pending Guardian Consent Warning Banner */}
+        {pendingGuardians.length > 0 && (
+          <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-amber-900">
+              <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                <strong>{pendingGuardians.length} guardian invite pending consent</strong> ({pendingGuardians.map((g) => g.name).join(', ')}). Child SOS routes only to verified guardians plus 112 / 1098 until accepted.
+              </span>
+            </div>
+            <Link
+              to="/owner/guardians"
+              className="text-xs font-semibold text-amber-900 underline underline-offset-2 whitespace-nowrap"
             >
-              {item.label}{' '}
-              <span className="font-mono text-[11px] text-slate-400 tabular-nums">({item.count})</span>
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setShowActivateModal((v) => !v);
-              setShowNewTagForm(false);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <QrCode className="w-3.5 h-3.5 text-teal-700" />
-            Activate Pack Sticker
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowNewTagForm((v) => !v);
-              setShowActivateModal(false);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Personal Tag
-          </button>
-        </div>
-      </div>
-
-      {/* Desktop Manual Sticker Activation Panel (Product Gap #1) */}
-      {showActivateModal && (
-        <TagActivationFlow
-          uid={uid}
-          defaultPhone={userPhone}
-          onRequireSignIn={() => {}}
-          onActivated={async (tok) => {
-            await onRefresh();
-            setSelectedToken(tok);
-            setShowActivateModal(false);
-            onNotify('Physical sticker activated and bound to your Family Account.');
-          }}
-          onCancel={() => setShowActivateModal(false)}
-        />
-      )}
-
-      {/* Quick Add Personal Tag Form */}
-      {showNewTagForm && (
-        <form
-          onSubmit={handleCreatePersonalTag}
-          className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold text-slate-900">
-              Create Personal Safety Tag
-            </h3>
-            <button
-              type="button"
-              onClick={() => setShowNewTagForm(false)}
-              className="text-xs text-slate-500 hover:text-slate-900"
-            >
-              Close
-            </button>
+              Review Guardians
+            </Link>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
-              <select
-                value={newCat}
-                onChange={(e) => setNewCat(e.target.value as TagCategory)}
-                className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+        )}
+
+        {/* KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+          <div className="p-4 sm:p-5">
+            <div className="text-xs text-slate-500">Active Family Tags</div>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="font-display text-2xl font-bold text-slate-900 tabular-nums">
+                {activeCount}
+              </span>
+              <span className="text-xs text-slate-500">of {publicTags.length} linked</span>
+            </div>
+          </div>
+          <Link to="/owner/guardians" className="p-4 sm:p-5 hover:bg-slate-50/70 transition-colors">
+            <div className="text-xs text-slate-500">Verified Guardians</div>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="font-display text-2xl font-bold text-slate-900 tabular-nums">
+                {acceptedGuardians.length}
+              </span>
+              <span className="text-xs text-slate-500">
+                {pendingGuardians.length > 0 ? `· ${pendingGuardians.length} pending` : '· Max 4'}
+              </span>
+            </div>
+          </Link>
+          <Link to="/owner/alert-history" className="p-4 sm:p-5 hover:bg-slate-50/70 transition-colors">
+            <div className="text-xs text-slate-500">Open Alerts</div>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span
+                className={`font-display text-2xl font-bold tabular-nums ${
+                  openAlerts.length > 0 ? 'text-red-700' : 'text-slate-900'
+                }`}
               >
-                <option value="vehicle">Vehicle (Car / Bike)</option>
-                <option value="child">Child / Elder Safety</option>
-              </select>
+                {openAlerts.length}
+              </span>
+              <span className="text-xs text-slate-500">· {alerts.length} total logged</span>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Private Dashboard Label
-              </label>
-              <input
-                type="text"
-                required
-                value={newPrivateLabel}
-                onChange={(e) => setNewPrivateLabel(e.target.value)}
-                placeholder={newCat === 'child' ? 'Riya — Backpack' : 'Tata Nexon EV'}
-                className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
-              />
+          </Link>
+          <div className="p-4 sm:p-5">
+            <div className="text-xs text-slate-500">Renewals / Grace</div>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span
+                className={`font-display text-2xl font-bold tabular-nums ${
+                  graceCount > 0 ? 'text-amber-700' : 'text-slate-900'
+                }`}
+              >
+                {graceCount}
+              </span>
+              <span className="text-xs text-slate-500">· 30-day safety grace</span>
             </div>
-            {newCat === 'vehicle' && (
-              <>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Public Safe Title
-                  </label>
-                  <input
-                    type="text"
-                    value={newPublicTitle}
-                    onChange={(e) => setNewPublicTitle(e.target.value)}
-                    placeholder="White Compact SUV"
-                    className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Plate Number (Private)
-                  </label>
-                  <input
-                    type="text"
-                    value={newPlate}
-                    onChange={(e) => setNewPlate(e.target.value.toUpperCase())}
-                    placeholder="KA 01 AB 9012"
-                    className="w-full h-10 px-3 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
-                  />
-                </div>
-              </>
-            )}
           </div>
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-xs text-slate-500">
-              {newCat === 'child'
-                ? 'Child public scan pages strictly hide name, photo, and school.'
-                : 'Only the safe vehicle description and optional last 4 digits are shown to finders.'}
-            </span>
-            <button
-              type="submit"
-              disabled={creatingTag}
-              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
-            >
-              {creatingTag ? 'Creating…' : 'Create Active Tag'}
-            </button>
-          </div>
-        </form>
-      )}
+        </div>
 
-      {/* TAB 1: FAMILY TAGS WORKSPACE */}
-      {tab === 'tags' && (
+        {/* 12-Col Split: Tag List + Tag Inspector */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Tag List */}
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -509,11 +399,18 @@ export function OwnerDashboard({
             </div>
 
             {filteredTags.length === 0 ? (
-              <div className="p-8 text-center space-y-2">
+              <div className="p-8 text-center space-y-3">
                 <p className="text-sm font-medium text-slate-900">No tags match this filter</p>
                 <p className="text-xs text-slate-500">
-                  Activate a physical QR pack sticker or add a personal tag to get started.
+                  Purchase a new QR safety tag or activate a physical pack sticker to get started.
                 </p>
+                <Link
+                  to="/owner/buy-tag"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5" />
+                  Buy QR Safety Tag
+                </Link>
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -567,6 +464,50 @@ export function OwnerDashboard({
             {!selectedTag ? (
               <div className="py-12 text-center text-sm text-slate-500">
                 Select a tag on the left to manage its privacy rules, Lost Mode, and QR sticker.
+              </div>
+            ) : selectedTag.status === 'unactivated' ? (
+              <div className="space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-slate-200">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <span className="font-mono font-semibold text-slate-700">{selectedTag.tagCode}</span>
+                      <span aria-hidden="true">·</span>
+                      <TagStatusText status={selectedTag.status} />
+                    </div>
+                    <h3 className="font-display text-lg font-bold text-slate-900">
+                      {selectedPrivate?.privateLabel || 'Paid QR Tag — Ready to Activate'}
+                    </h3>
+                    {selectedPrivate?.activationPin && (
+                      <div className="font-mono text-xs text-teal-800">
+                        6-Digit Activation PIN: <strong>{selectedPrivate.activationPin}</strong>
+                      </div>
+                    )}
+                  </div>
+                  <div className="p-2.5 bg-white border border-slate-200 rounded-xl shrink-0 self-start text-center space-y-1">
+                    <QRCodeSVG value={scanUrl} size={84} level="M" />
+                    <div className="font-mono text-[10px] text-slate-500">{selectedTag.publicToken}</div>
+                  </div>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Your payment is confirmed and this QR sticker is reserved in your Family Account. Complete activation now to attach a vehicle or child profile and enable live public scanning.
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Link
+                    to={`/owner/activate?token=${encodeURIComponent(selectedTag.publicToken)}&pin=${encodeURIComponent(selectedPrivate?.activationPin || '')}`}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
+                  >
+                    Activate This Tag Now
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => onPreviewTagInFinder(selectedTag)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    Preview Unactivated Scan Screen
+                  </button>
+                </div>
               </div>
             ) : (
               <form onSubmit={handleSaveTag} className="space-y-6">
@@ -731,7 +672,7 @@ export function OwnerDashboard({
                   )}
                 </div>
 
-                {/* Optional Lost Mode Safe Note (Product Gap #2) */}
+                {/* Optional Lost Mode Safe Note */}
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-700">
                     Optional Lost Mode Safe Note (shown to finder ONLY when Lost Mode is turned on)
@@ -821,36 +762,42 @@ export function OwnerDashboard({
             )}
           </div>
         </div>
-      )}
+      </div>
+    );
+  }
 
-      {/* TAB 2: ALERT HISTORY & QUICK REPLIES */}
-      {tab === 'alerts' && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-            <div>
-              <h3 className="font-display text-sm font-semibold text-slate-900">
-                Scan Alerts, Masked Calls & Child SOS Log
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Quick replies appear live on the finder’s mobile browser without exposing your phone number.
-              </p>
-            </div>
+  // =========================================================================
+  // ROUTE: /owner/alert-history
+  // =========================================================================
+  if (section === 'alert-history') {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-bold text-slate-900">Alert History</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Live OTP-verified scan alerts, masked call bridges, Child SOS claims, and instant quick replies.
+            </p>
           </div>
+          <span className="font-mono text-xs text-slate-500 tabular-nums">
+            {openAlerts.length} open · {alerts.length} total
+          </span>
+        </div>
 
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           {alerts.length === 0 ? (
             <div className="p-10 text-center space-y-2">
               <Bell className="w-7 h-7 text-slate-300 mx-auto" />
               <p className="text-sm font-medium text-slate-900">No scan alerts recorded yet</p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Open any tag in the Mobile Finder preview and send a Vehicle Message, Masked Call, or Child SOS to see live alerts and quick replies here.
+                Open any tag in the Mobile Finder Studio and send a Vehicle Message, Masked Call, or Child SOS to test live replies here.
               </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
               {alerts.map((al) => {
                 const isSos = al.channel === 'child_sos';
-                const canRespond =
-                  al.status !== 'resolved' && al.status !== 'blocked';
+                const canRespond = al.status !== 'resolved' && al.status !== 'blocked';
                 return (
                   <div key={al.sessionId} className="p-5 space-y-3">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -885,7 +832,6 @@ export function OwnerDashboard({
                         </div>
                       </div>
 
-                      {/* Anti-Abuse & Resolution Controls */}
                       <div className="flex items-center gap-2 shrink-0">
                         {canRespond && (
                           <button
@@ -911,7 +857,7 @@ export function OwnerDashboard({
                               });
                               await onRefresh();
                               onNotify(
-                                `Blocked device ${al.finderFingerprint} on ${al.tagCode} and filed abuse report.`,
+                                `Blocked ${al.finderFingerprint} on ${al.tagCode} and filed abuse report.`,
                               );
                             }}
                             className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg whitespace-nowrap"
@@ -923,7 +869,6 @@ export function OwnerDashboard({
                       </div>
                     </div>
 
-                    {/* Existing Quick Reply / Guardian Claim Confirmation */}
                     {al.claimedByGuardian && (
                       <div className="px-3.5 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
                         <strong>Claimed by {al.claimedByGuardian}:</strong> Other guardians notified that response is underway.
@@ -935,7 +880,6 @@ export function OwnerDashboard({
                       </div>
                     )}
 
-                    {/* Action Bar: Child SOS Claim OR Vehicle Quick Replies */}
                     {canRespond && isSos && !al.claimedByGuardian && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         <span className="text-xs font-medium text-red-800">Claim Child SOS as:</span>
@@ -1011,26 +955,37 @@ export function OwnerDashboard({
             </div>
           )}
         </div>
-      )}
+      </div>
+    );
+  }
 
-      {/* TAB 3: FAMILY GUARDIANS */}
-      {tab === 'guardians' && (
+  // =========================================================================
+  // ROUTE: /owner/guardians
+  // =========================================================================
+  if (section === 'guardians') {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="font-display text-lg font-bold text-slate-900">Emergency Guardians</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            All verified guardians receive simultaneous Child SOS alerts bypassing quiet hours.
+          </p>
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-sm font-semibold text-slate-900">
-                  Emergency Guardians ({guardians.length} / 4)
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  All verified guardians are alerted simultaneously on Child SOS, bypassing quiet hours.
-                </p>
-              </div>
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Family Guardian Roster ({guardians.length} / 4)
+              </h3>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                {acceptedGuardians.length} verified
+              </span>
             </div>
 
             {guardians.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500">
-                No emergency guardians added yet. Add up to 4 trusted family members on the right.
+                No emergency guardians added yet. Invite up to 4 trusted family members on the right.
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -1096,7 +1051,7 @@ export function OwnerDashboard({
               </h3>
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Secondary guardians receive a consent link before receiving alerts, preventing unsolicited additions.
+              Secondary guardians receive an explicit consent link before receiving alerts, preventing unsolicited additions.
             </p>
             <div className="space-y-3">
               <div>
@@ -1152,29 +1107,42 @@ export function OwnerDashboard({
             </button>
           </form>
         </div>
-      )}
+      </div>
+    );
+  }
 
-      {/* TAB 4: BLOCKED FINDER DEVICES */}
-      {tab === 'blocked' && (
+  // =========================================================================
+  // ROUTE: /owner/blocked-devices
+  // =========================================================================
+  if (section === 'blocked-devices') {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="font-display text-lg font-bold text-slate-900">Blocked Devices</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Blocked OTP-verified finder identities are rejected at the Firestore security rules layer before any alert is created.
+          </p>
+        </div>
+
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h3 className="font-display text-sm font-semibold text-slate-900">
-              Active Anti-Abuse Block Rules
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Blocked finder device fingerprints are rejected at the Firestore security rules layer before any alert is created.
-            </p>
-          </div>
           {blockRules.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500">
-              No devices blocked. You can block any unwanted finder directly from Alert History.
+            <div className="p-10 text-center space-y-2">
+              <Ban className="w-7 h-7 text-slate-300 mx-auto" />
+              <p className="text-sm font-medium text-slate-900">No devices blocked</p>
+              <p className="text-xs text-slate-500">
+                You can block any unwanted or spam finder directly from{' '}
+                <Link to="/owner/alert-history" className="text-teal-700 font-medium underline">
+                  Alert History
+                </Link>
+                .
+              </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
               {blockRules.map((b) => (
                 <div
                   key={b.blockKey}
-                  className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  className="px-5 py-4 flex flex-wrap items-center justify-between gap-3 text-xs"
                 >
                   <div>
                     <div className="font-mono font-semibold text-slate-900">
@@ -1190,7 +1158,7 @@ export function OwnerDashboard({
                     onClick={async () => {
                       await removeBlockRule(b.blockKey);
                       await onRefresh();
-                      onNotify(`Unblocked device ${b.finderFingerprint}.`);
+                      onNotify(`Unblocked ${b.finderFingerprint}.`);
                     }}
                     className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
                   >
@@ -1201,7 +1169,166 @@ export function OwnerDashboard({
             </div>
           )}
         </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // ROUTE: /owner/buy-tag
+  // =========================================================================
+  if (section === 'buy-tag') {
+    return (
+      <div className="space-y-8">
+        <BuyTagCheckout
+          uid={uid}
+          defaultName={userName}
+          defaultPhone={userPhone}
+          mode="owner"
+          onOrderCompleted={async (issued, orderId) => {
+            await onRefresh();
+            onNotify(
+              `Order ${orderId} paid — ${issued.length} QR ${issued.length > 1 ? 'tags' : 'tag'} issued ready to activate.`,
+            );
+          }}
+          onActivateIssuedTag={(tok, pin) => {
+            navigate(
+              `/owner/activate?token=${encodeURIComponent(tok)}&pin=${encodeURIComponent(pin)}`,
+            );
+          }}
+        />
+
+        {/* Owner Order History */}
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-teal-700" />
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Your Paid Tag Orders ({orders.length})
+              </h3>
+            </div>
+          </div>
+          {orders.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              No tag orders yet. Select a safety pack above to purchase an additional QR tag.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500">
+                    <th className="py-2.5 px-5">Order / Ref</th>
+                    <th className="py-2.5 px-4">Pack</th>
+                    <th className="py-2.5 px-4">Issued Tokens</th>
+                    <th className="py-2.5 px-4 text-right">Amount</th>
+                    <th className="py-2.5 px-5 text-right">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {orders.map((ord) => (
+                    <tr key={ord.orderId} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-5">
+                        <div className="font-mono font-semibold text-slate-900">{ord.orderId}</div>
+                        <div className="font-mono text-[11px] text-slate-500">
+                          {ord.paymentRef} · {ord.paymentMethod.toUpperCase()}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-slate-800">
+                        {TAG_PACK_CATALOG[ord.packType]?.name || ord.packType}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
+                        {ord.issuedTokens.join(', ')}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        ₹{ord.amountInr}
+                      </td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums text-slate-500">
+                        {formatShortDateTime(ord.createdAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // ROUTE: /owner/activate
+  // =========================================================================
+  return (
+    <div className="space-y-6 max-w-3xl">
+      <div>
+        <h2 className="font-display text-lg font-bold text-slate-900">Activate Paid QR Sticker</h2>
+        <p className="text-xs text-slate-500 mt-0.5">
+          Verify your 6-digit activation PIN to bind a purchased or partner-issued QR sticker to your Family Account.
+        </p>
+      </div>
+
+      {unactivatedOwnedTags.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 text-xs font-semibold text-slate-900">
+            Your Paid Tags Ready to Activate ({unactivatedOwnedTags.length})
+          </div>
+          <div className="divide-y divide-slate-100">
+            {unactivatedOwnedTags.map((t) => {
+              const pin = privateMap[t.publicToken]?.activationPin || '';
+              const selected = activateTokenPrefill === t.publicToken;
+              return (
+                <div
+                  key={t.publicToken}
+                  className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                    selected ? 'bg-teal-50/60' : ''
+                  }`}
+                >
+                  <div>
+                    <div className="font-mono font-semibold text-slate-900">
+                      {t.tagCode}{' '}
+                      <span className="font-sans font-normal text-slate-500 capitalize">
+                        · {t.category} tag
+                      </span>
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 mt-0.5">
+                      Token: {t.publicToken} {pin ? `· PIN: ${pin}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivateTokenPrefill(t.publicToken);
+                      setActivatePinPrefill(pin);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg whitespace-nowrap"
+                  >
+                    Load into Activation Form
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
+
+      <TagActivationFlow
+        key={`${activateTokenPrefill}-${activatePinPrefill}-${unactivatedOwnedTags.length}`}
+        uid={uid}
+        initialTag={
+          unactivatedOwnedTags.find((t) => t.publicToken === activateTokenPrefill) || null
+        }
+        initialToken={activateTokenPrefill}
+        initialPin={activatePinPrefill}
+        defaultPhone={userPhone}
+        onRequireSignIn={() => {}}
+        onActivated={async (tok) => {
+          await onRefresh();
+          setSelectedToken(tok);
+          onNotify('QR Safety Tag activated and live in your Family Tags.');
+          navigate('/owner/family-tags');
+        }}
+        onCancel={() => navigate('/owner/family-tags')}
+      />
     </div>
   );
 }

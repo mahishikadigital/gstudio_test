@@ -26,15 +26,19 @@ import type {
   FinderLang,
   Guardian,
   GuardianConsentStatus,
+  IssuedPaidTagSummary,
   Organisation,
   OrgRosterEntry,
   OrgType,
+  PaymentMethod,
   PlanTier,
   PrivateTag,
   PublicTag,
   SimulatedComm,
   TagBatch,
   TagCategory,
+  TagOrder,
+  TagPackType,
   TagStatus,
   UserProfile,
 } from '../types/qrscan';
@@ -1533,6 +1537,166 @@ export async function fetchBlockRules(uid: string, isAdmin: boolean): Promise<Bl
     return snap.docs.map((d) => d.data() as BlockRule);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'blockRules');
+  }
+}
+
+export const TAG_PACK_CATALOG: Record<
+  TagPackType,
+  {
+    id: TagPackType;
+    name: string;
+    priceInr: number;
+    categories: TagCategory[];
+    summary: string;
+    highlights: string[];
+  }
+> = {
+  vehicle_single: {
+    id: 'vehicle_single',
+    name: 'Vehicle Safety Tag',
+    priceInr: 299,
+    categories: ['vehicle'],
+    summary: 'For cars, SUVs & two-wheelers · 1-year active plan',
+    highlights: [
+      'Weatherproof windshield QR sticker',
+      'Instant WhatsApp alerts + 60s SMS fallback',
+      'OTP-verified masked call bridge',
+    ],
+  },
+  child_single: {
+    id: 'child_single',
+    name: 'Child Safety Tag',
+    priceInr: 349,
+    categories: ['child'],
+    summary: 'For school bags & ID lanyards · 1-year active plan',
+    highlights: [
+      'Strict zero-PII scan screen (no name/photo/school)',
+      'Simultaneous SOS fan-out to 4 guardians',
+      'Always-pinned 112 & 1098 Indian helplines',
+    ],
+  },
+  family_combo: {
+    id: 'family_combo',
+    name: 'Family Safety Combo',
+    priceInr: 549,
+    categories: ['vehicle', 'child'],
+    summary: '1 Vehicle Tag + 1 Child Tag · Save ₹99',
+    highlights: [
+      'Covers both family vehicle and school backpack',
+      'Unified Family Account & Guardian roster',
+      'Both tags issued ready for 2-minute activation',
+    ],
+  },
+};
+
+export async function purchasePaidTagPack(params: {
+  uid: string;
+  buyerName: string;
+  buyerPhoneRaw: string;
+  deliveryCity: string;
+  packType: TagPackType;
+  paymentMethod: PaymentMethod;
+  paymentRef?: string;
+}): Promise<{
+  orderId: string;
+  paymentRef: string;
+  amountInr: number;
+  issuedTags: IssuedPaidTagSummary[];
+}> {
+  const pack = TAG_PACK_CATALOG[params.packType];
+  const orderId = sanitizeId(`ord_${generatePublicToken(8).toLowerCase()}`, 64);
+  const paymentRef = clampStr(
+    params.paymentRef || `PAY-${Math.floor(100000 + Math.random() * 900000)}`,
+    40,
+  );
+  const { masked: phoneMasked } = maskPhoneNumber(params.buyerPhoneRaw);
+  const batch = writeBatch(db);
+  const ts = serverTimestamp();
+
+  const issuedTags: IssuedPaidTagSummary[] = [];
+
+  for (const cat of pack.categories) {
+    const publicToken = generatePublicToken(10);
+    const tagCode = generateTagCode(cat);
+    const activationPin = generatePin();
+
+    batch.set(doc(db, 'publicTags', publicToken), {
+      publicToken,
+      tagCode,
+      category: cat,
+      status: 'unactivated',
+      ownerId: params.uid,
+      orgId: '',
+      batchId: orderId,
+      displayTitle: cat === 'child' ? 'Verified Child Safety Tag' : 'Unactivated Vehicle Tag',
+      vehiclePlateLast4: '',
+      lostModeNote: '',
+      quietHoursActive: false,
+      hasVerifiedGuardians: false,
+      renewalExpiresAt: addDaysIso(365),
+      updatedAt: ts,
+    });
+
+    batch.set(doc(db, 'tagPrivate', publicToken), {
+      publicToken,
+      ownerId: params.uid,
+      orgId: '',
+      activationPin,
+      privateLabel: cat === 'child' ? 'Paid Child Tag (Pending Activation)' : 'Paid Vehicle Tag (Pending Activation)',
+      fullPlateNumber: '',
+      ownerPhone: clampStr(params.buyerPhoneRaw || '+91 98450 22190', 24),
+      quietHoursEnabled: cat === 'vehicle',
+      quietHoursStart: '22:30',
+      quietHoursEnd: '06:30',
+      showPlateLast4: cat === 'vehicle',
+      unitAlias: '',
+      createdAt: ts,
+      updatedAt: ts,
+    });
+
+    issuedTags.push({ publicToken, tagCode, activationPin, category: cat });
+  }
+
+  batch.set(doc(db, 'orders', orderId), {
+    orderId,
+    buyerUid: params.uid,
+    buyerName: clampStr(params.buyerName || 'QR Scan Customer', 80),
+    buyerPhoneMasked: phoneMasked,
+    deliveryCity: clampStr(params.deliveryCity || 'Bengaluru', 60),
+    packType: params.packType,
+    quantity: pack.categories.length,
+    amountInr: pack.priceInr,
+    paymentMethod: params.paymentMethod,
+    paymentRef,
+    status: 'paid',
+    issuedTokens: issuedTags.map((t) => t.publicToken),
+    createdAt: ts,
+  });
+
+  try {
+    await batch.commit();
+    return {
+      orderId,
+      paymentRef,
+      amountInr: pack.priceInr,
+      issuedTags,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `orders/${orderId}`);
+  }
+}
+
+export async function fetchOrders(uid: string, isAdmin: boolean): Promise<TagOrder[]> {
+  try {
+    const q = isAdmin
+      ? query(collection(db, 'orders'), limit(60))
+      : query(collection(db, 'orders'), where('buyerUid', '==', uid), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as TagOrder)
+      .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'orders');
   }
 }
 

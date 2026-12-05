@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Link,
+  NavLink,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+} from 'react-router-dom';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
   ShieldCheck,
-  LayoutDashboard,
   Building2,
-  SlidersHorizontal,
   Smartphone,
   Radio,
   LogOut,
@@ -18,6 +26,19 @@ import {
   Baby,
   ArrowRight,
   Lock,
+  Tags,
+  Bell,
+  Users,
+  Ban,
+  ShoppingBag,
+  QrCode,
+  LayoutGrid,
+  ClipboardList,
+  Layers,
+  ShieldAlert,
+  Search,
+  Receipt,
+  ArrowLeft,
 } from 'lucide-react';
 import { auth, db, googleAuthProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
@@ -26,6 +47,7 @@ import {
   fetchAlertSessions,
   fetchAllAdminTags,
   fetchBlockRules,
+  fetchOrders,
   fetchOrganisations,
   fetchOrgRoster,
   fetchOwnerGuardians,
@@ -35,8 +57,10 @@ import {
   fetchTagBatches,
   getOrCreateFinderFingerprint,
   isSuperAdminEmail,
+  purchasePaidTagPack,
   seedStarterWorkspaceIfEmpty,
   setCustomFinderFingerprint,
+  TAG_PACK_CATALOG,
 } from './lib/qrscanService';
 import type {
   AbuseReport,
@@ -46,36 +70,161 @@ import type {
   LocalSimEvent,
   Organisation,
   OrgRosterEntry,
+  PendingPublicPurchase,
   PrivateTag,
   PublicTag,
   SimulatedComm,
   TagBatch,
+  TagOrder,
   UserProfile,
-  WorkspaceSurface,
 } from './types/qrscan';
 import { MobileFinderView } from './components/MobileFinderView';
 import { OwnerDashboard } from './components/OwnerDashboard';
 import { B2bConsole } from './components/B2bConsole';
 import { AdminConsole } from './components/AdminConsole';
+import { BuyTagCheckout } from './components/BuyTagCheckout';
 import { CommsSimulatorDrawer } from './components/CommsSimulatorDrawer';
 import { TagStatusText } from './components/StatusText';
 
-function getInitialScanTokenFromUrl(): string | null {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const tok = params.get('scan');
-    if (tok && /^[a-zA-Z0-9_\-]{6,40}$/.test(tok)) return tok;
-    const match = window.location.pathname.match(/^\/t\/([a-zA-Z0-9_\-]{6,40})$/);
-    return match ? match[1] : null;
-  } catch {
-    return null;
-  }
+const PENDING_PURCHASE_STORAGE_KEY = 'qrscan_pending_public_purchase_v1';
+
+interface BreadcrumbMeta {
+  group: string;
+  page: string;
+}
+
+function getBreadcrumbMeta(pathname: string): BreadcrumbMeta {
+  const map: Record<string, BreadcrumbMeta> = {
+    '/owner/family-tags': { group: 'Owner Dashboard', page: 'Family Tags' },
+    '/owner/alert-history': { group: 'Owner Dashboard', page: 'Alert History' },
+    '/owner/guardians': { group: 'Owner Dashboard', page: 'Guardians' },
+    '/owner/blocked-devices': { group: 'Owner Dashboard', page: 'Blocked Devices' },
+    '/owner/buy-tag': { group: 'Owner Dashboard', page: 'Buy New Tag' },
+    '/owner/activate': { group: 'Owner Dashboard', page: 'Activate Tag' },
+    '/b2b/overview': { group: 'B2B Societies & Schools', page: 'Partner Overview' },
+    '/b2b/roster': { group: 'B2B Societies & Schools', page: 'Rollout Roster' },
+    '/b2b/batches': { group: 'B2B Societies & Schools', page: 'Assigned Batches' },
+    '/admin/batches': { group: 'Super Admin', page: 'QR Batch Generator' },
+    '/admin/organisations': { group: 'Super Admin', page: 'B2B Partners' },
+    '/admin/abuse-queue': { group: 'Super Admin', page: 'Abuse Moderation' },
+    '/admin/tag-lookup': { group: 'Super Admin', page: 'Support Tag Lookup' },
+    '/admin/orders': { group: 'Super Admin', page: 'Orders & Payments' },
+    '/finder-studio': { group: 'Tools', page: 'Mobile Finder Studio' },
+  };
+  return map[pathname] || { group: 'Owner Dashboard', page: 'Family Tags' };
+}
+
+function PublicScanRoute({
+  uid,
+  finderFingerprint,
+  localSimEvents,
+  persistedComms,
+  simDrawerOpen,
+  setSimDrawerOpen,
+  onEmitSimEvent,
+  onRequireSignIn,
+  onChangeFingerprint,
+  onRefreshWorkspace,
+  copiedOtp,
+  onCopyOtp,
+}: {
+  uid: string | null;
+  finderFingerprint: string;
+  localSimEvents: LocalSimEvent[];
+  persistedComms: SimulatedComm[];
+  simDrawerOpen: boolean;
+  setSimDrawerOpen: (v: boolean) => void;
+  onEmitSimEvent: (ev: LocalSimEvent) => void;
+  onRequireSignIn: () => void;
+  onChangeFingerprint: (fp: string) => void;
+  onRefreshWorkspace: () => Promise<void>;
+  copiedOtp: string;
+  onCopyOtp: (otp: string) => void;
+}) {
+  const { publicToken } = useParams<{ publicToken: string }>();
+  const navigate = useNavigate();
+  const [tag, setTag] = useState<PublicTag | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!publicToken) {
+      setTag(null);
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    fetchPublicTagByToken(publicToken)
+      .then((found) => {
+        if (active) setTag(found);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [publicToken]);
+
+  return (
+    <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-between py-6 px-4">
+      <div className="w-full max-w-md space-y-4">
+        <div className="flex items-center justify-between text-xs">
+          <button
+            type="button"
+            onClick={() => navigate(uid ? '/owner/family-tags' : '/')}
+            className="text-slate-600 hover:text-slate-900 font-medium"
+          >
+            ← {uid ? 'Open Dashboard' : 'QR Scan Home'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSimDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 font-medium text-teal-800 hover:text-teal-900"
+          >
+            <Radio className="w-3.5 h-3.5" />
+            Comms Simulator ({localSimEvents.length})
+          </button>
+        </div>
+
+        <MobileFinderView
+          tag={tag}
+          loading={loading}
+          uid={uid}
+          finderFingerprint={finderFingerprint}
+          onEmitSimEvent={onEmitSimEvent}
+          onOpenSimDrawer={() => setSimDrawerOpen(true)}
+          onRequireSignIn={onRequireSignIn}
+          onVerifiedFingerprintChange={onChangeFingerprint}
+          onTagActivated={async (tok) => {
+            const updated = await fetchPublicTagByToken(tok);
+            setTag(updated);
+            await onRefreshWorkspace();
+          }}
+          prefillOtp={copiedOtp}
+        />
+      </div>
+
+      <footer className="text-[11px] text-slate-500 pt-6 text-center">
+        QR Scan · Zero-login privacy-protected tag lookup
+      </footer>
+
+      <CommsSimulatorDrawer
+        open={simDrawerOpen}
+        onClose={() => setSimDrawerOpen(false)}
+        localEvents={localSimEvents}
+        persistedComms={persistedComms}
+        finderFingerprint={finderFingerprint}
+        onChangeFingerprint={onChangeFingerprint}
+        onCopyOtp={onCopyOtp}
+      />
+    </div>
+  );
 }
 
 export default function App() {
-  const [urlScanToken, setUrlScanToken] = useState<string | null>(() => getInitialScanTokenFromUrl());
-  const [publicScanTag, setPublicScanTag] = useState<PublicTag | null>(null);
-  const [publicScanLoading, setPublicScanLoading] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
 
   // Auth & profile state
   const [authReady, setAuthReady] = useState(false);
@@ -84,8 +233,7 @@ export default function App() {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
 
-  // Workspace navigation state
-  const [surface, setSurface] = useState<WorkspaceSurface>('owner');
+  // Workspace UI state
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
 
@@ -102,6 +250,7 @@ export default function App() {
   const [orgRoster, setOrgRoster] = useState<OrgRosterEntry[]>([]);
   const [abuseReports, setAbuseReports] = useState<AbuseReport[]>([]);
   const [blockRules, setBlockRules] = useState<BlockRule[]>([]);
+  const [orders, setOrders] = useState<TagOrder[]>([]);
 
   // Mobile Finder Studio & Interactive Simulator state
   const [finderSelectedToken, setFinderSelectedToken] = useState<string>('');
@@ -113,9 +262,8 @@ export default function App() {
     getOrCreateFinderFingerprint(),
   );
   const [copiedOtp, setCopiedOtp] = useState('');
-
-  // Subtle toast notification
   const [toast, setToast] = useState<string>('');
+  const fulfillingPendingRef = useRef(false);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -123,32 +271,24 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(''), 3800);
+    const t = window.setTimeout(() => setToast(''), 4200);
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const isAdmin = useMemo(() => isSuperAdminEmail(user?.email), [user?.email]);
-
-  // Direct zero-login scan page loader
+  // Redirect legacy /?scan=<token> URLs cleanly to /t/<token>
   useEffect(() => {
-    if (!urlScanToken) return;
-    let active = true;
-    setPublicScanLoading(true);
-    fetchPublicTagByToken(urlScanToken)
-      .then((found) => {
-        if (active) setPublicScanTag(found);
-      })
-      .finally(() => {
-        if (active) setPublicScanLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [urlScanToken]);
+    const params = new URLSearchParams(location.search);
+    const legacyScan = params.get('scan');
+    if (legacyScan && /^[a-zA-Z0-9_\-]{6,40}$/.test(legacyScan)) {
+      navigate(`/t/${encodeURIComponent(legacyScan)}`, { replace: true });
+    }
+  }, [location.search, navigate]);
+
+  const isAdmin = useMemo(() => isSuperAdminEmail(user?.email), [user?.email]);
 
   // Auth subscription
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (nextUser) => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
       if (!nextUser) {
@@ -176,6 +316,7 @@ export default function App() {
         orgList,
         repList,
         blockList,
+        orderList,
       ] = await Promise.all([
         fetchOwnerTags(user.uid),
         fetchOwnerGuardians(user.uid),
@@ -184,6 +325,7 @@ export default function App() {
         fetchOrganisations(user.uid, adminMode),
         fetchAbuseReports(user.uid, adminMode),
         fetchBlockRules(user.uid, adminMode),
+        fetchOrders(user.uid, adminMode),
       ]);
 
       setOwnerPublicTags(ownerTagRes.publicTags);
@@ -194,6 +336,7 @@ export default function App() {
       setOrganisations(orgList);
       setAbuseReports(repList);
       setBlockRules(blockList);
+      setOrders(orderList);
 
       if (adminMode) {
         const [allTagRes, batchList, rosterList] = await Promise.all([
@@ -234,7 +377,55 @@ export default function App() {
     }
   }, [authReady, user, refreshWorkspace]);
 
-  // Live Firestore listener for Owner's alertSessions so Finder -> Owner updates instantly
+  // Complete any pending public purchase immediately after Google Sign-In
+  useEffect(() => {
+    if (!authReady || !user || fulfillingPendingRef.current) return;
+    let raw: string | null = null;
+    try {
+      raw = sessionStorage.getItem(PENDING_PURCHASE_STORAGE_KEY);
+    } catch {
+      raw = null;
+    }
+    if (!raw) return;
+
+    fulfillingPendingRef.current = true;
+    (async () => {
+      try {
+        const pending = JSON.parse(raw) as PendingPublicPurchase;
+        await ensureUserProfile(user);
+        const res = await purchasePaidTagPack({
+          uid: user.uid,
+          buyerName: pending.buyerName,
+          buyerPhoneRaw: pending.buyerPhone,
+          deliveryCity: pending.deliveryCity,
+          packType: pending.packType,
+          paymentMethod: pending.paymentMethod,
+          paymentRef: pending.paymentRef,
+        });
+        sessionStorage.removeItem(PENDING_PURCHASE_STORAGE_KEY);
+        await refreshWorkspace();
+        const first = res.issuedTags[0];
+        notify(
+          `Order ${res.orderId} confirmed! Complete activation for ${first?.tagCode || 'your QR tag'}.`,
+        );
+        if (first) {
+          navigate(
+            `/owner/activate?token=${encodeURIComponent(first.publicToken)}&pin=${encodeURIComponent(first.activationPin)}`,
+            { replace: true },
+          );
+        } else {
+          navigate('/owner/activate', { replace: true });
+        }
+      } catch {
+        notify('Signed in, but could not finalize your pending order automatically. Please retry checkout.');
+        sessionStorage.removeItem(PENDING_PURCHASE_STORAGE_KEY);
+      } finally {
+        fulfillingPendingRef.current = false;
+      }
+    })();
+  }, [authReady, user, refreshWorkspace, navigate, notify]);
+
+  // Live Firestore listener for alertSessions
   useEffect(() => {
     if (!authReady || !user) return;
     const q = isAdmin
@@ -304,12 +495,22 @@ export default function App() {
     }
   };
 
+  const handleSignInWithPendingPurchase = async (pending: PendingPublicPurchase) => {
+    try {
+      sessionStorage.setItem(PENDING_PURCHASE_STORAGE_KEY, JSON.stringify(pending));
+    } catch {
+      // ignore storage quota errors
+    }
+    await handleSignIn();
+  };
+
   const handleSignOut = async () => {
     await signOut(auth);
     setOwnerPublicTags([]);
     setAllPublicTags([]);
     setAlerts([]);
-    setSurface('owner');
+    setOrders([]);
+    navigate('/', { replace: true });
   };
 
   const handleEmitSimEvent = useCallback((ev: LocalSimEvent) => {
@@ -323,8 +524,8 @@ export default function App() {
 
   const handlePreviewTagInFinder = (tag: PublicTag) => {
     setFinderSelectedToken(tag.publicToken);
-    setSurface('finder');
     setMobileNavOpen(false);
+    navigate('/finder-studio');
   };
 
   const activeFinderTag = useMemo(() => {
@@ -332,9 +533,9 @@ export default function App() {
     return (
       allPublicTags.find((t) => t.publicToken === finderSelectedToken) ||
       ownerPublicTags.find((t) => t.publicToken === finderSelectedToken) ||
-      publicScanTag
+      null
     );
-  }, [finderSelectedToken, allPublicTags, ownerPublicTags, publicScanTag]);
+  }, [finderSelectedToken, allPublicTags, ownerPublicTags]);
 
   const handleManualTokenScan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -346,78 +547,114 @@ export default function App() {
       setManualLookupError('No tag found for that public token.');
       return;
     }
-    setPublicScanTag(found);
-    setUrlScanToken(found.publicToken);
+    navigate(`/t/${encodeURIComponent(found.publicToken)}`);
   };
 
   // ===========================================================================
-  // STANDALONE ZERO-LOGIN PUBLIC SCAN MODE (/?scan=<token>)
+  // PUBLIC ZERO-LOGIN SCAN ROUTE (/t/:publicToken) — ALWAYS ACCESSIBLE
   // ===========================================================================
-  if (urlScanToken) {
+  if (location.pathname.startsWith('/t/')) {
     return (
-      <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-between py-6 px-4">
-        <div className="w-full max-w-md space-y-4">
-          <div className="flex items-center justify-between text-xs">
-            <button
-              type="button"
-              onClick={() => {
-                setUrlScanToken(null);
-                window.history.replaceState({}, '', '/');
+      <Routes>
+        <Route
+          path="/t/:publicToken"
+          element={
+            <PublicScanRoute
+              uid={user?.uid ?? null}
+              finderFingerprint={finderFingerprint}
+              localSimEvents={localSimEvents}
+              persistedComms={persistedComms}
+              simDrawerOpen={simDrawerOpen}
+              setSimDrawerOpen={setSimDrawerOpen}
+              onEmitSimEvent={handleEmitSimEvent}
+              onRequireSignIn={handleSignIn}
+              onChangeFingerprint={handleChangeFingerprint}
+              onRefreshWorkspace={refreshWorkspace}
+              copiedOtp={copiedOtp}
+              onCopyOtp={(otp) => {
+                setCopiedOtp(otp);
+                notify(`Filled OTP ${otp}`);
               }}
-              className="text-slate-600 hover:text-slate-900 font-medium"
-            >
-              ← Open Desktop Dashboard
-            </button>
-            <button
-              type="button"
-              onClick={() => setSimDrawerOpen(true)}
-              className="inline-flex items-center gap-1.5 font-medium text-teal-800 hover:text-teal-900"
-            >
-              <Radio className="w-3.5 h-3.5" />
-              Comms Simulator ({localSimEvents.length})
-            </button>
-          </div>
-
-          <MobileFinderView
-            tag={publicScanTag}
-            loading={publicScanLoading}
-            uid={user?.uid ?? null}
-            finderFingerprint={finderFingerprint}
-            onEmitSimEvent={handleEmitSimEvent}
-            onOpenSimDrawer={() => setSimDrawerOpen(true)}
-            onRequireSignIn={handleSignIn}
-            onVerifiedFingerprintChange={handleChangeFingerprint}
-            onTagActivated={async (tok) => {
-              const updated = await fetchPublicTagByToken(tok);
-              setPublicScanTag(updated);
-              await refreshWorkspace();
-            }}
-            prefillOtp={copiedOtp}
-          />
-        </div>
-
-        <footer className="text-[11px] text-slate-500 pt-6 text-center">
-          QR Scan · Zero-login privacy-protected tag lookup
-        </footer>
-
-        <CommsSimulatorDrawer
-          open={simDrawerOpen}
-          onClose={() => setSimDrawerOpen(false)}
-          localEvents={localSimEvents}
-          persistedComms={persistedComms}
-          finderFingerprint={finderFingerprint}
-          onChangeFingerprint={handleChangeFingerprint}
-          onCopyOtp={(otp) => {
-            setCopiedOtp(otp);
-            notify(`Filled OTP ${otp}`);
-          }}
+            />
+          }
         />
+      </Routes>
+    );
+  }
+
+  // ===========================================================================
+  // PUBLIC STOREFRONT ROUTE (/buy) — ACCESSIBLE SIGNED OUT OR SIGNED IN
+  // ===========================================================================
+  if (location.pathname === '/buy') {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col">
+        <header className="bg-white border-b border-slate-200">
+          <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+            <Link
+              to={user ? '/owner/family-tags' : '/'}
+              className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            >
+              <ShieldCheck className="w-5 h-5 text-teal-700" />
+              QR Scan
+            </Link>
+            <div className="flex items-center gap-4">
+              <Link
+                to={user ? '/owner/family-tags' : '/'}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                {user ? 'Back to Dashboard' : 'Back to Home'}
+              </Link>
+              {!user && (
+                <button
+                  type="button"
+                  onClick={handleSignIn}
+                  disabled={signingIn}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  {signingIn ? 'Signing In…' : 'Sign In'}
+                </button>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-10 space-y-6">
+          {authError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+              {authError}
+            </div>
+          )}
+          <BuyTagCheckout
+            uid={user?.uid ?? null}
+            defaultName={profile?.displayName || user?.displayName || ''}
+            defaultPhone={profile?.phone || '+91 98450 22190'}
+            mode="public"
+            onRequireSignInWithPending={handleSignInWithPendingPurchase}
+            onOrderCompleted={async (issued, orderId) => {
+              await refreshWorkspace();
+              notify(`Order ${orderId} paid — ${issued.length} QR tag ready to activate.`);
+            }}
+            onActivateIssuedTag={(tok, pin) => {
+              navigate(
+                `/owner/activate?token=${encodeURIComponent(tok)}&pin=${encodeURIComponent(pin)}`,
+              );
+            }}
+          />
+        </main>
+
+        <footer className="border-t border-slate-200 bg-white py-5">
+          <div className="max-w-6xl mx-auto px-6 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+            <span>QR Scan · Physical Safety Tag Platform</span>
+            <span>Instant digital QR + physical waterproof sticker included</span>
+          </div>
+        </footer>
       </div>
     );
   }
 
   // ===========================================================================
-  // SIGNED-OUT ENTRY LANDING (3-Zone Top Bar + Direct Token Scan + Google Auth)
+  // AUTH LOADING & SIGNED-OUT PUBLIC HOMEPAGE
   // ===========================================================================
   if (!authReady) {
     return (
@@ -433,12 +670,13 @@ export default function App() {
         {/* Strict 3-Zone Top Bar Contract */}
         <header className="bg-white border-b border-slate-200">
           <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-            <a
-              href="/"
-              className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            <Link
+              to="/"
+              className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
             >
+              <ShieldCheck className="w-5 h-5 text-teal-700" />
               QR Scan
-            </a>
+            </Link>
 
             <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
               <a href="#how-it-works" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
@@ -450,12 +688,12 @@ export default function App() {
               <a href="#b2b-rollout" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
                 Societies & Schools
               </a>
-              <a href="#scan-token" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-                Scan a Tag
-              </a>
+              <Link to="/buy" className="text-teal-800 hover:text-teal-950 font-semibold transition-colors whitespace-nowrap shrink-0">
+                Buy QR Tag
+              </Link>
             </nav>
 
-            <div className="flex items-center shrink-0">
+            <div className="flex items-center gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={handleSignIn}
@@ -486,21 +724,26 @@ export default function App() {
 
               <div className="space-y-3 pt-2">
                 <div className="flex flex-wrap items-center gap-3">
+                  <Link
+                    to="/buy"
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <ShoppingBag className="w-4 h-4" />
+                    Buy Your QR Safety Tag (From ₹299)
+                  </Link>
                   <button
                     type="button"
                     onClick={handleSignIn}
                     disabled={signingIn}
-                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
                   >
                     <LogIn className="w-4 h-4" />
-                    {signingIn ? 'Opening Google Sign-In…' : 'Open Desktop Dashboard with Google'}
+                    {signingIn ? 'Opening Google Sign-In…' : 'Owner & Admin Sign In'}
                   </button>
                 </div>
-                {authError && (
-                  <p className="text-xs text-red-700">{authError}</p>
-                )}
+                {authError && <p className="text-xs text-red-700">{authError}</p>}
                 <p className="text-xs text-slate-500">
-                  Includes live Owner Dashboard, B2B RWA/School Console, Super Admin QR Batch Generator, and interactive Mobile Finder & Comms Simulator.
+                  Pay online to receive your QR tag & 6-digit activation PIN immediately, or sign in to manage existing family tags, B2B societies, and admin batches.
                 </p>
               </div>
             </div>
@@ -589,6 +832,58 @@ export default function App() {
               </p>
             </div>
           </section>
+
+          {/* Public Tag Packs Strip -> Routes to /buy */}
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-900">
+                  Order a QR Safety Tag Online
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Complete checkout in 60 seconds and activate your QR sticker immediately.
+                </p>
+              </div>
+              <Link
+                to="/buy"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-800 hover:text-teal-950"
+              >
+                Go to Checkout
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {(Object.values(TAG_PACK_CATALOG)).map((pack) => (
+                <div
+                  key={pack.id}
+                  className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between space-y-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h3 className="font-display text-sm font-bold text-slate-900">{pack.name}</h3>
+                      <span className="font-display text-lg font-bold text-slate-900 tabular-nums">
+                        ₹{pack.priceInr}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">{pack.summary}</p>
+                    <ul className="space-y-1 text-xs text-slate-600 pt-1">
+                      {pack.highlights.map((h) => (
+                        <li key={h}>· {h}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <Link
+                    to="/buy"
+                    className="w-full h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors"
+                  >
+                    Order {pack.name}
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              ))}
+            </div>
+          </section>
         </main>
 
         <footer className="border-t border-slate-200 bg-white py-5">
@@ -602,52 +897,295 @@ export default function App() {
   }
 
   // ===========================================================================
-  // AUTHENTICATED 1440px DESKTOP DASHBOARD SHELL + MOBILE FINDER STUDIO
+  // AUTHENTICATED DESKTOP SHELL WITH HIERARCHICAL URL SIDEBAR
   // ===========================================================================
   const openAlertsCount = alerts.filter(
     (a) => a.status === 'whatsapp_sent' || a.status === 'sms_fallback_sent' || a.status === 'sos_dispatched',
   ).length;
+  const unactivatedOwnedCount = ownerPublicTags.filter((t) => t.status === 'unactivated').length;
   const openAbuseCount = abuseReports.filter(
     (r) => r.status === 'open' || r.status === 'investigating',
   ).length;
 
-  const navItems: { id: WorkspaceSurface; label: string; desc: string; icon: typeof LayoutDashboard; badge?: number }[] = [
+  const navGroups: {
+    heading: string;
+    items: {
+      to: string;
+      label: string;
+      icon: typeof Tags;
+      count?: number;
+      alertCount?: boolean;
+    }[];
+  }[] = [
     {
-      id: 'owner',
-      label: 'Owner Dashboard',
-      desc: 'Family tags, guardians & alerts',
-      icon: LayoutDashboard,
-      badge: openAlertsCount || undefined,
+      heading: 'Owner Dashboard',
+      items: [
+        { to: '/owner/family-tags', label: 'Family Tags', icon: Tags },
+        {
+          to: '/owner/alert-history',
+          label: 'Alert History',
+          icon: Bell,
+          count: openAlertsCount || undefined,
+          alertCount: true,
+        },
+        { to: '/owner/guardians', label: 'Guardians', icon: Users },
+        { to: '/owner/blocked-devices', label: 'Blocked Devices', icon: Ban },
+        { to: '/owner/buy-tag', label: 'Buy New Tag', icon: ShoppingBag },
+        {
+          to: '/owner/activate',
+          label: 'Activate Tag',
+          icon: QrCode,
+          count: unactivatedOwnedCount || undefined,
+        },
+      ],
     },
     {
-      id: 'finder',
-      label: 'Mobile Finder Studio',
-      desc: 'Test EN / हिन्दी live scans',
-      icon: Smartphone,
+      heading: 'B2B Societies & Schools',
+      items: [
+        { to: '/b2b/overview', label: 'Partner Overview', icon: LayoutGrid },
+        { to: '/b2b/roster', label: 'Rollout Roster', icon: ClipboardList },
+        { to: '/b2b/batches', label: 'Assigned Batches', icon: Layers },
+      ],
     },
     {
-      id: 'b2b',
-      label: 'B2B Society & School',
-      desc: 'Anonymized rollout roster',
-      icon: Building2,
+      heading: 'Super Admin',
+      items: [
+        { to: '/admin/batches', label: 'QR Batch Generator', icon: QrCode },
+        { to: '/admin/organisations', label: 'B2B Partners', icon: Building2 },
+        {
+          to: '/admin/abuse-queue',
+          label: 'Abuse Moderation',
+          icon: ShieldAlert,
+          count: isAdmin && openAbuseCount > 0 ? openAbuseCount : undefined,
+          alertCount: true,
+        },
+        { to: '/admin/tag-lookup', label: 'Support Tag Lookup', icon: Search },
+        { to: '/admin/orders', label: 'Orders & Payments', icon: Receipt },
+      ],
     },
     {
-      id: 'admin',
-      label: 'Super Admin & Ops',
-      desc: 'QR batches & abuse queue',
-      icon: SlidersHorizontal,
-      badge: isAdmin && openAbuseCount > 0 ? openAbuseCount : undefined,
+      heading: 'Tools',
+      items: [{ to: '/finder-studio', label: 'Mobile Finder Studio', icon: Smartphone }],
     },
   ];
 
-  const currentBreadcrumb =
-    surface === 'owner'
-      ? 'Owner Dashboard'
-      : surface === 'finder'
-        ? 'Mobile Finder Studio'
-        : surface === 'b2b'
-          ? 'B2B Society & School Console'
-          : 'Super Admin & Operations';
+  const breadcrumb = getBreadcrumbMeta(location.pathname);
+
+  const renderSidebarLinks = (onItemClick?: () => void) => (
+    <div className="space-y-5">
+      {navGroups.map((group) => (
+        <div key={group.heading} className="space-y-1">
+          <div className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            {group.heading}
+          </div>
+          <div className="space-y-0.5">
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  onClick={onItemClick}
+                  className={({ isActive }) =>
+                    `w-full px-3 py-2 rounded-lg flex items-center justify-between gap-2 text-xs transition-colors ${
+                      isActive
+                        ? 'bg-teal-50 text-teal-950 font-semibold'
+                        : 'text-slate-700 hover:bg-slate-100 font-medium'
+                    }`
+                  }
+                >
+                  {({ isActive }) => (
+                    <>
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${isActive ? 'text-teal-700' : 'text-slate-400'}`}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.count !== undefined && (
+                        <span
+                          className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                            item.alertCount ? 'text-red-700' : 'text-teal-700'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </NavLink>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+
+  const finderStudioView = (
+    <div className="space-y-6">
+      <div>
+        <h2 className="font-display text-lg font-bold text-slate-900">Mobile Finder Studio</h2>
+        <p className="text-xs text-slate-500 mt-0.5">
+          Test live English & हिन्दी zero-login QR scans, OTP contact verification, Child SOS, and unactivated tag PIN onboarding.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left 7 Cols: Tag Selector & Zero-PII Payload Inspector */}
+        <div className="lg:col-span-7 space-y-5">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Select Tag to Simulate Mobile Camera Scan
+              </h3>
+            </div>
+            <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
+              {(allPublicTags.length > 0 ? allPublicTags : ownerPublicTags).map((t) => {
+                const priv = allPrivateMap[t.publicToken] || ownerPrivateMap[t.publicToken];
+                const isSelected = activeFinderTag?.publicToken === t.publicToken;
+                return (
+                  <button
+                    key={t.publicToken}
+                    type="button"
+                    onClick={() => setFinderSelectedToken(t.publicToken)}
+                    className={`w-full px-5 py-3 text-left flex items-center justify-between gap-3 transition-colors ${
+                      isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 truncate">
+                        {priv?.privateLabel || t.displayTitle}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 font-mono mt-0.5">
+                        <span>{t.tagCode}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{t.publicToken}</span>
+                        {t.status === 'unactivated' && priv?.activationPin && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-teal-800 font-semibold">
+                              PIN: {priv.activationPin}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <TagStatusText status={t.status} />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {activeFinderTag && (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                  <KeyRound className="w-4 h-4 text-teal-700" />
+                  Public Scan Payload Verification (Zero PII)
+                </div>
+                <Link
+                  to={`/t/${activeFinderTag.publicToken}`}
+                  className="font-mono text-[11px] text-teal-700 hover:underline"
+                >
+                  Open /t/{activeFinderTag.publicToken} →
+                </Link>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Exact Firestore document returned to an unauthenticated phone camera scanning{' '}
+                <span className="font-mono text-slate-900">/t/{activeFinderTag.publicToken}</span>.
+                Owner phone numbers, full registration plates, and child names/photos are absent at the database layer.
+              </p>
+              <pre className="p-3.5 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
+                {JSON.stringify(
+                  {
+                    publicToken: activeFinderTag.publicToken,
+                    tagCode: activeFinderTag.tagCode,
+                    category: activeFinderTag.category,
+                    status: activeFinderTag.status,
+                    displayTitle: activeFinderTag.displayTitle,
+                    vehiclePlateLast4: activeFinderTag.vehiclePlateLast4 || '(hidden)',
+                    lostModeNote:
+                      activeFinderTag.status === 'lost_mode'
+                        ? activeFinderTag.lostModeNote
+                        : '(hidden unless Lost Mode)',
+                    quietHoursActive: activeFinderTag.quietHoursActive,
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
+            </div>
+          )}
+        </div>
+
+        {/* Right 5 Cols: Live 390px Mobile Finder Viewport */}
+        <div className="lg:col-span-5 flex flex-col items-center">
+          <div className="w-full max-w-[390px] space-y-2">
+            <div className="flex items-center justify-between text-xs text-slate-500 px-1">
+              <span>Live Mobile Finder Preview (390px)</span>
+              <span className="font-mono text-[11px]">Zero-Login View</span>
+            </div>
+            <MobileFinderView
+              tag={activeFinderTag}
+              uid={user.uid}
+              finderFingerprint={finderFingerprint}
+              onEmitSimEvent={handleEmitSimEvent}
+              onOpenSimDrawer={() => setSimDrawerOpen(true)}
+              onRequireSignIn={handleSignIn}
+              onVerifiedFingerprintChange={handleChangeFingerprint}
+              onTagActivated={async (tok) => {
+                await refreshWorkspace();
+                setFinderSelectedToken(tok);
+                notify('Tag activated! Now live in your Family Tags.');
+              }}
+              prefillOtp={copiedOtp}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const ownerProps = {
+    uid: user.uid,
+    userName: profile?.displayName || user.displayName || '',
+    userPhone: profile?.phone || '+91 98450 22190',
+    publicTags: ownerPublicTags,
+    privateMap: ownerPrivateMap,
+    guardians,
+    alerts,
+    blockRules: blockRules.filter((b) => b.ownerId === user.uid),
+    orders: orders.filter((o) => o.buyerUid === user.uid),
+    onRefresh: refreshWorkspace,
+    onPreviewTagInFinder: handlePreviewTagInFinder,
+    onNotify: notify,
+  };
+
+  const b2bProps = {
+    organisations,
+    roster: orgRoster,
+    batches,
+    onRefresh: refreshWorkspace,
+    onPreviewTagInFinder: handlePreviewTagInFinder,
+    onNotify: notify,
+  };
+
+  const adminProps = {
+    adminUid: user.uid,
+    isAdmin,
+    organisations,
+    batches,
+    allPublicTags,
+    allPrivateMap,
+    abuseReports,
+    blockRules,
+    orders,
+    onRefresh: refreshWorkspace,
+    onPreviewTagInFinder: handlePreviewTagInFinder,
+    onNotify: notify,
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -655,46 +1193,15 @@ export default function App() {
       <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-white border-r border-slate-200 sticky top-0 h-screen">
         <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-2.5">
           <ShieldCheck className="w-5 h-5 text-teal-700 shrink-0" />
-          <span className="font-display text-base font-bold text-slate-900 whitespace-nowrap">
+          <Link
+            to="/owner/family-tags"
+            className="font-display text-base font-bold text-slate-900 whitespace-nowrap"
+          >
             QR Scan
-          </span>
+          </Link>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = surface === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setSurface(item.id)}
-                className={`w-full px-3 py-2.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
-                  active
-                    ? 'bg-teal-50 text-teal-950 font-semibold'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Icon
-                    className={`w-4 h-4 shrink-0 ${active ? 'text-teal-700' : 'text-slate-400'}`}
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs leading-tight truncate">{item.label}</div>
-                    <div className="text-[11px] font-normal text-slate-500 truncate mt-0.5">
-                      {item.desc}
-                    </div>
-                  </div>
-                </div>
-                {item.badge !== undefined && (
-                  <span className="font-mono text-[11px] font-semibold text-red-700 tabular-nums shrink-0">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+        <nav className="flex-1 p-3 overflow-y-auto">{renderSidebarLinks()}</nav>
 
         <div className="p-4 border-t border-slate-200 space-y-3">
           <div className="min-w-0">
@@ -735,28 +1242,8 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setSurface(item.id);
-                      setMobileNavOpen(false);
-                    }}
-                    className={`w-full px-3 py-2.5 rounded-lg text-left flex items-center gap-2.5 text-sm ${
-                      surface === item.id
-                        ? 'bg-teal-50 text-teal-950 font-semibold'
-                        : 'text-slate-700'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0 text-teal-700" />
-                    {item.label}
-                  </button>
-                );
-              })}
+            <nav className="flex-1 p-3 overflow-y-auto">
+              {renderSidebarLinks(() => setMobileNavOpen(false))}
             </nav>
             <div className="p-4 border-t border-slate-200">
               <button
@@ -774,7 +1261,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Contextual Breadcrumb Header */}
+        {/* Contextual 2-Level Breadcrumb Header */}
         <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -786,10 +1273,12 @@ export default function App() {
               <Menu className="w-4 h-4" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-400 hidden sm:inline">QR Scan</span>
+              <span className="text-slate-400 hidden sm:inline whitespace-nowrap">
+                {breadcrumb.group}
+              </span>
               <span className="text-slate-300 hidden sm:inline">/</span>
               <h1 className="font-display font-semibold text-slate-900 truncate">
-                {currentBreadcrumb}
+                {breadcrumb.page}
               </h1>
             </div>
           </div>
@@ -817,169 +1306,36 @@ export default function App() {
               <div className="h-72 bg-white border border-slate-200 rounded-xl" />
             </div>
           ) : (
-            <>
-              {surface === 'owner' && (
-                <OwnerDashboard
-                  uid={user.uid}
-                  userPhone={profile?.phone || '+91 98450 22190'}
-                  publicTags={ownerPublicTags}
-                  privateMap={ownerPrivateMap}
-                  guardians={guardians}
-                  alerts={alerts}
-                  blockRules={blockRules.filter((b) => b.ownerId === user.uid)}
-                  onRefresh={refreshWorkspace}
-                  onPreviewTagInFinder={handlePreviewTagInFinder}
-                  onNotify={notify}
-                />
-              )}
+            <Routes>
+              {/* Owner Dashboard Routes */}
+              <Route path="/owner/family-tags" element={<OwnerDashboard section="family-tags" {...ownerProps} />} />
+              <Route path="/owner/alert-history" element={<OwnerDashboard section="alert-history" {...ownerProps} />} />
+              <Route path="/owner/guardians" element={<OwnerDashboard section="guardians" {...ownerProps} />} />
+              <Route path="/owner/blocked-devices" element={<OwnerDashboard section="blocked-devices" {...ownerProps} />} />
+              <Route path="/owner/buy-tag" element={<OwnerDashboard section="buy-tag" {...ownerProps} />} />
+              <Route path="/owner/activate" element={<OwnerDashboard section="activate" {...ownerProps} />} />
 
-              {surface === 'b2b' && (
-                <B2bConsole
-                  organisations={organisations}
-                  roster={orgRoster}
-                  onRefresh={refreshWorkspace}
-                  onPreviewTagInFinder={handlePreviewTagInFinder}
-                  onNotify={notify}
-                />
-              )}
+              {/* B2B Societies & Schools Routes */}
+              <Route path="/b2b/overview" element={<B2bConsole section="overview" {...b2bProps} />} />
+              <Route path="/b2b/roster" element={<B2bConsole section="roster" {...b2bProps} />} />
+              <Route path="/b2b/batches" element={<B2bConsole section="batches" {...b2bProps} />} />
 
-              {surface === 'admin' && (
-                <AdminConsole
-                  adminUid={user.uid}
-                  isAdmin={isAdmin}
-                  organisations={organisations}
-                  batches={batches}
-                  allPublicTags={allPublicTags}
-                  allPrivateMap={allPrivateMap}
-                  abuseReports={abuseReports}
-                  blockRules={blockRules}
-                  onRefresh={refreshWorkspace}
-                  onPreviewTagInFinder={handlePreviewTagInFinder}
-                  onNotify={notify}
-                />
-              )}
+              {/* Super Admin Routes */}
+              <Route path="/admin/batches" element={<AdminConsole section="batches" {...adminProps} />} />
+              <Route path="/admin/organisations" element={<AdminConsole section="organisations" {...adminProps} />} />
+              <Route path="/admin/abuse-queue" element={<AdminConsole section="abuse-queue" {...adminProps} />} />
+              <Route path="/admin/tag-lookup" element={<AdminConsole section="tag-lookup" {...adminProps} />} />
+              <Route path="/admin/orders" element={<AdminConsole section="orders" {...adminProps} />} />
 
-              {/* MOBILE FINDER STUDIO (Full 12-Col Split Desktop QA Workspace) */}
-              {surface === 'finder' && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  {/* Left 7 Cols: Tag Selector, Activation PIN Hints & Zero-PII Payload Inspector */}
-                  <div className="lg:col-span-7 space-y-5">
-                    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                      <div className="px-5 py-4 border-b border-slate-200">
-                        <h2 className="font-display text-sm font-semibold text-slate-900">
-                          Select Tag to Simulate Mobile Camera Scan
-                        </h2>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Test Vehicle Quick Messages, OTP Masked Calls, Child SOS, Lost Mode, Grace Period, or Unactivated Sticker Activation live.
-                        </p>
-                      </div>
-                      <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
-                        {(allPublicTags.length > 0 ? allPublicTags : ownerPublicTags).map((t) => {
-                          const priv = allPrivateMap[t.publicToken] || ownerPrivateMap[t.publicToken];
-                          const isSelected = activeFinderTag?.publicToken === t.publicToken;
-                          return (
-                            <button
-                              key={t.publicToken}
-                              type="button"
-                              onClick={() => setFinderSelectedToken(t.publicToken)}
-                              className={`w-full px-5 py-3 text-left flex items-center justify-between gap-3 transition-colors ${
-                                isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <div className="text-xs font-semibold text-slate-900 truncate">
-                                  {priv?.privateLabel || t.displayTitle}
-                                </div>
-                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 font-mono mt-0.5">
-                                  <span>{t.tagCode}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{t.publicToken}</span>
-                                  {t.status === 'unactivated' && priv?.activationPin && (
-                                    <>
-                                      <span aria-hidden="true">·</span>
-                                      <span className="text-teal-800 font-semibold">
-                                        PIN: {priv.activationPin}
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-                              <TagStatusText status={t.status} />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+              {/* Mobile Finder QA Studio */}
+              <Route path="/finder-studio" element={finderStudioView} />
 
-                    {/* Zero-PII Network Payload Proof */}
-                    {activeFinderTag && (
-                      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                            <KeyRound className="w-4 h-4 text-teal-700" />
-                            Public Scan Payload Verification (Zero PII)
-                          </div>
-                          <span className="font-mono text-[11px] text-slate-500">
-                            Device: {finderFingerprint}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600 leading-relaxed">
-                          This is the exact Firestore document returned to an unauthenticated phone camera scanning{' '}
-                          <span className="font-mono text-slate-900">
-                            /?scan={activeFinderTag.publicToken}
-                          </span>
-                          . Notice owner phone numbers, full registration plates, and child names/photos are absent at the database layer.
-                        </p>
-                        <pre className="p-3.5 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
-                          {JSON.stringify(
-                            {
-                              publicToken: activeFinderTag.publicToken,
-                              tagCode: activeFinderTag.tagCode,
-                              category: activeFinderTag.category,
-                              status: activeFinderTag.status,
-                              displayTitle: activeFinderTag.displayTitle,
-                              vehiclePlateLast4: activeFinderTag.vehiclePlateLast4 || '(hidden)',
-                              lostModeNote:
-                                activeFinderTag.status === 'lost_mode'
-                                  ? activeFinderTag.lostModeNote
-                                  : '(hidden unless Lost Mode)',
-                              quietHoursActive: activeFinderTag.quietHoursActive,
-                            },
-                            null,
-                            2,
-                          )}
-                        </pre>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Right 5 Cols: Live 390px Mobile Finder Viewport */}
-                  <div className="lg:col-span-5 flex flex-col items-center">
-                    <div className="w-full max-w-[390px] space-y-2">
-                      <div className="flex items-center justify-between text-xs text-slate-500 px-1">
-                        <span>Live Mobile Finder Preview (390px)</span>
-                        <span className="font-mono text-[11px]">Zero-Login View</span>
-                      </div>
-                      <MobileFinderView
-                        tag={activeFinderTag}
-                        uid={user.uid}
-                        finderFingerprint={finderFingerprint}
-                        onEmitSimEvent={handleEmitSimEvent}
-                        onOpenSimDrawer={() => setSimDrawerOpen(true)}
-                        onRequireSignIn={handleSignIn}
-                        onVerifiedFingerprintChange={handleChangeFingerprint}
-                        onTagActivated={async (tok) => {
-                          await refreshWorkspace();
-                          setFinderSelectedToken(tok);
-                          notify('Tag activated! Now live in your Owner Dashboard.');
-                        }}
-                        prefillOtp={copiedOtp}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </>
+              {/* Default / Fallback Redirects */}
+              <Route path="/owner" element={<Navigate to="/owner/family-tags" replace />} />
+              <Route path="/b2b" element={<Navigate to="/b2b/overview" replace />} />
+              <Route path="/admin" element={<Navigate to="/admin/batches" replace />} />
+              <Route path="*" element={<Navigate to="/owner/family-tags" replace />} />
+            </Routes>
           )}
         </main>
       </div>

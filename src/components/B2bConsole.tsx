@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Building2,
   ShieldCheck,
@@ -8,27 +9,41 @@ import {
   Smartphone,
   Check,
   Edit3,
+  Layers,
+  ArrowRight,
 } from 'lucide-react';
-import type { Organisation, OrgRosterEntry, PublicTag, TagStatus } from '../types/qrscan';
+import type {
+  Organisation,
+  OrgRosterEntry,
+  PublicTag,
+  TagBatch,
+  TagStatus,
+} from '../types/qrscan';
 import {
   downloadCsvFile,
   fetchPublicTagByToken,
   recordOrgDistributionReminder,
   updateOrgRosterUnitAlias,
 } from '../lib/qrscanService';
-import { TagStatusText } from './StatusText';
+import { formatShortDateTime, TagStatusText } from './StatusText';
+
+export type B2bSection = 'overview' | 'roster' | 'batches';
 
 interface Props {
+  section: B2bSection;
   organisations: Organisation[];
   roster: OrgRosterEntry[];
+  batches: TagBatch[];
   onRefresh: () => Promise<void>;
   onPreviewTagInFinder: (tag: PublicTag) => void;
   onNotify: (msg: string) => void;
 }
 
 export function B2bConsole({
+  section,
   organisations,
   roster,
+  batches,
   onRefresh,
   onPreviewTagInFinder,
   onNotify,
@@ -48,6 +63,11 @@ export function B2bConsole({
     if (!activeOrg) return [];
     return roster.filter((r) => r.orgId === activeOrg.orgId);
   }, [roster, activeOrg]);
+
+  const orgBatches = useMemo(() => {
+    if (!activeOrg) return [];
+    return batches.filter((b) => b.orgId === activeOrg.orgId);
+  }, [batches, activeOrg]);
 
   const filteredEntries = useMemo(() => {
     return orgEntries.filter((entry) => {
@@ -96,44 +116,201 @@ export function B2bConsole({
           No B2B Organisation Assigned
         </h3>
         <p className="text-xs text-slate-500 max-w-md mx-auto">
-          Partner Housing Societies (RWAs), Schools, and Vehicle Dealers manage anonymized bulk tag distribution here. Create an organisation in the Super Admin console to inspect its rollout roster.
+          Partner Housing Societies (RWAs), Schools, and Vehicle Dealers manage anonymized bulk tag distribution here. Onboard an organisation under Super Admin → B2B Partners to inspect its rollout.
         </p>
       </div>
     );
   }
 
+  const orgSelectorBar = (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <select
+          value={activeOrg.orgId}
+          onChange={(e) => setSelectedOrgId(e.target.value)}
+          className="h-10 px-3.5 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+        >
+          {organisations.map((o) => (
+            <option key={o.orgId} value={o.orgId}>
+              {o.name} ({o.orgType.toUpperCase()} · {o.city})
+            </option>
+          ))}
+        </select>
+        <span className="text-xs text-slate-500">
+          Coordinator: {activeOrg.contactName} · Plan: {activeOrg.planTier.replace('_', ' ')}
+        </span>
+      </div>
+      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-teal-800 whitespace-nowrap">
+        <ShieldCheck className="w-3.5 h-3.5 text-teal-700" />
+        Zero Resident PII
+      </span>
+    </div>
+  );
+
+  // =========================================================================
+  // ROUTE: /b2b/overview
+  // =========================================================================
+  if (section === 'overview') {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="font-display text-lg font-bold text-slate-900">Partner Rollout Overview</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Track society and school sticker adoption metrics without ever exposing resident phone numbers.
+          </p>
+        </div>
+
+        {orgSelectorBar}
+
+        {/* Privacy Wall Guarantee Banner */}
+        <div className="px-4 py-3 rounded-xl bg-teal-50/70 border border-teal-200 flex items-start gap-2.5 text-xs text-teal-950">
+          <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+          <span>
+            <strong>B2B Privacy Wall Enforced:</strong> Society & School admins track org-owned unit/student aliases and activation rates only. Resident phone numbers and private alerts remain isolated at the Firestore rules layer.
+          </span>
+        </div>
+
+        {/* B2B KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+          <div className="p-4 sm:p-5">
+            <div className="text-xs text-slate-500">Allocated Stickers</div>
+            <div className="mt-1 font-display text-2xl font-bold text-slate-900 tabular-nums">
+              {totalAllocated}
+            </div>
+          </div>
+          <div className="p-4 sm:p-5">
+            <div className="text-xs text-slate-500">Activation Progress</div>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="font-display text-2xl font-bold text-emerald-700 tabular-nums">
+                {activationPct}%
+              </span>
+              <span className="text-xs text-slate-500 tabular-nums">
+                ({activatedCount}/{totalAllocated})
+              </span>
+            </div>
+          </div>
+          <div className="p-4 sm:p-5">
+            <div className="text-xs text-slate-500">Unactivated Pending</div>
+            <div className="mt-1 font-display text-2xl font-bold text-slate-900 tabular-nums">
+              {unactivatedCount}
+            </div>
+          </div>
+          <div className="p-4 sm:p-5">
+            <div className="text-xs text-slate-500">Grace / Renewal Due</div>
+            <div className="mt-1 font-display text-2xl font-bold text-amber-700 tabular-nums">
+              {graceCount}
+            </div>
+          </div>
+        </div>
+
+        {/* Quick Navigation Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Link
+            to="/b2b/roster"
+            className="p-5 bg-white border border-slate-200 hover:border-teal-600 rounded-xl transition-colors flex items-center justify-between gap-4"
+          >
+            <div className="space-y-1">
+              <div className="font-display text-sm font-semibold text-slate-900">
+                Anonymized Rollout Roster ({totalAllocated})
+              </div>
+              <p className="text-xs text-slate-500">
+                Edit flat/student aliases, log distribution reminders, and export unactivated CSV reports.
+              </p>
+            </div>
+            <ArrowRight className="w-4 h-4 text-teal-700 shrink-0" />
+          </Link>
+
+          <Link
+            to="/b2b/batches"
+            className="p-5 bg-white border border-slate-200 hover:border-teal-600 rounded-xl transition-colors flex items-center justify-between gap-4"
+          >
+            <div className="space-y-1">
+              <div className="font-display text-sm font-semibold text-slate-900">
+                Assigned Partner Batches ({orgBatches.length})
+              </div>
+              <p className="text-xs text-slate-500">
+                Audit physical QR sticker print runs allocated to {activeOrg.name}.
+              </p>
+            </div>
+            <ArrowRight className="w-4 h-4 text-teal-700 shrink-0" />
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // ROUTE: /b2b/batches
+  // =========================================================================
+  if (section === 'batches') {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="font-display text-lg font-bold text-slate-900">Assigned Partner Batches</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Non-sequential cryptographic QR print runs allocated to your society or school.
+          </p>
+        </div>
+
+        {orgSelectorBar}
+
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-display font-semibold text-slate-900">
+              <Layers className="w-4 h-4 text-teal-700" />
+              Sticker Batches for {activeOrg.name} ({orgBatches.length})
+            </div>
+          </div>
+
+          {orgBatches.length === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-500">
+              No manufacturing batches assigned to {activeOrg.name} yet. Platform admins can allocate new batches from Super Admin → QR Batch Generator.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500">
+                    <th className="py-2.5 px-5">Batch Code</th>
+                    <th className="py-2.5 px-4">Category</th>
+                    <th className="py-2.5 px-4 text-right">Sticker Qty</th>
+                    <th className="py-2.5 px-5 text-right">Issued On</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {orgBatches.map((b) => (
+                    <tr key={b.batchId} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-5 font-mono font-semibold text-slate-900">{b.batchCode}</td>
+                      <td className="py-3 px-4 capitalize text-slate-600">{b.category}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
+                        {b.quantity}
+                      </td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums text-slate-500">
+                        {formatShortDateTime(b.createdAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // ROUTE: /b2b/roster
+  // =========================================================================
   return (
     <div className="space-y-6">
-      {/* Privacy Wall Guarantee Banner (Product Gap #4) */}
-      <div className="px-4 py-3 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 text-xs text-teal-950">
-          <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0" />
-          <span>
-            <strong>B2B Privacy Wall Enforced:</strong> Society & School admins track org-owned unit/student aliases and activation rates only. Resident phone numbers and private alerts are isolated at the database layer.
-          </span>
-        </div>
-        <span className="font-mono text-[11px] text-teal-800 whitespace-nowrap">Zero Resident PII</span>
-      </div>
-
-      {/* Org Selector & Export Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <select
-            value={activeOrg.orgId}
-            onChange={(e) => setSelectedOrgId(e.target.value)}
-            className="h-10 px-3.5 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
-          >
-            {organisations.map((o) => (
-              <option key={o.orgId} value={o.orgId}>
-                {o.name} ({o.orgType.toUpperCase()} · {o.city})
-              </option>
-            ))}
-          </select>
-          <span className="text-xs text-slate-500 hidden sm:inline">
-            Contact: {activeOrg.contactName} · Plan: {activeOrg.planTier.replace('_', ' ')}
-          </span>
+        <div>
+          <h2 className="font-display text-lg font-bold text-slate-900">Anonymized Rollout Roster</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Manage flat/unit or bus-route aliases and log activation reminders without viewing personal resident details.
+          </p>
         </div>
-
         <button
           type="button"
           onClick={handleExportUnactivated}
@@ -144,38 +321,7 @@ export function B2bConsole({
         </button>
       </div>
 
-      {/* B2B KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
-        <div className="p-4 sm:p-5">
-          <div className="text-xs text-slate-500">Allocated Stickers</div>
-          <div className="mt-1 font-display text-2xl font-bold text-slate-900 tabular-nums">
-            {totalAllocated}
-          </div>
-        </div>
-        <div className="p-4 sm:p-5">
-          <div className="text-xs text-slate-500">Activation Progress</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="font-display text-2xl font-bold text-emerald-700 tabular-nums">
-              {activationPct}%
-            </span>
-            <span className="text-xs text-slate-500 tabular-nums">
-              ({activatedCount}/{totalAllocated})
-            </span>
-          </div>
-        </div>
-        <div className="p-4 sm:p-5">
-          <div className="text-xs text-slate-500">Unactivated Pending</div>
-          <div className="mt-1 font-display text-2xl font-bold text-slate-900 tabular-nums">
-            {unactivatedCount}
-          </div>
-        </div>
-        <div className="p-4 sm:p-5">
-          <div className="text-xs text-slate-500">Grace / Renewal Due</div>
-          <div className="mt-1 font-display text-2xl font-bold text-amber-700 tabular-nums">
-            {graceCount}
-          </div>
-        </div>
-      </div>
+      {orgSelectorBar}
 
       {/* Anonymized Rollout Roster Data Grid */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

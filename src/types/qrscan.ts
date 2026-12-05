@@ -216,3 +216,40 @@ export interface LocalSimEvent {
   otpCode?: string;
   timestamp: string;
 }
+
+export type TagPackType = 'vehicle_single' | 'child_single' | 'family_combo';
+
+export type PaymentMethod = 'upi' | 'card' | 'netbanking';
+
+export interface TagOrder {
+  orderId: string;
+  buyerUid: string;
+  buyerName: string;
+  buyerPhoneMasked: string;
+  deliveryCity: string;
+  packType: TagPackType;
+  quantity: number;
+  amountInr: number;
+  paymentMethod: PaymentMethod;
+  paymentRef: string;
+  status: 'paid' | 'refunded';
+  issuedTokens: string[];
+  createdAt: Timestamp | null;
+}
+
+export interface IssuedPaidTagSummary {
+  publicToken: string;
+  tagCode: string;
+  activationPin: string;
+  category: TagCategory;
+}
+
+export interface PendingPublicPurchase {
+  packType: TagPackType;
+  buyerName: string;
+  buyerPhone: string;
+  deliveryCity: string;
+  paymentMethod: PaymentMethod;
+  paymentRef: string;
+  amountInr: number;
+}

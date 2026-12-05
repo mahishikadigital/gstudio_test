@@ -6,6 +6,8 @@ import { activateUnclaimedTag, fetchPublicTagByToken } from '../lib/qrscanServic
 interface Props {
   uid: string | null;
   initialTag?: PublicTag | null;
+  initialToken?: string;
+  initialPin?: string;
   defaultPhone?: string;
   onRequireSignIn: () => void;
   onActivated: (publicToken: string) => void;
@@ -15,15 +17,17 @@ interface Props {
 export function TagActivationFlow({
   uid,
   initialTag,
+  initialToken = '',
+  initialPin = '',
   defaultPhone = '+91 98450 22190',
   onRequireSignIn,
   onActivated,
   onCancel,
 }: Props) {
   const [step, setStep] = useState<1 | 2 | 3>(initialTag ? 2 : 1);
-  const [tokenInput, setTokenInput] = useState(initialTag?.publicToken || '');
+  const [tokenInput, setTokenInput] = useState(initialTag?.publicToken || initialToken);
   const [resolvedTag, setResolvedTag] = useState<PublicTag | null>(initialTag || null);
-  const [activationPin, setActivationPin] = useState('');
+  const [activationPin, setActivationPin] = useState(initialPin);
   const [category, setCategory] = useState<TagCategory>(initialTag?.category || 'vehicle');
   const [privateLabel, setPrivateLabel] = useState('');
   const [displayTitle, setDisplayTitle] = useState('');
