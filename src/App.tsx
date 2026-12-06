@@ -17,15 +17,10 @@ import {
   Smartphone,
   Radio,
   LogOut,
-  LogIn,
   Menu,
   X,
   CheckCircle2,
   KeyRound,
-  Car,
-  Baby,
-  ArrowRight,
-  Lock,
   Tags,
   Bell,
   Users,
@@ -39,9 +34,11 @@ import {
   Search,
   Receipt,
   ArrowLeft,
+  Globe,
 } from 'lucide-react';
 import { auth, db, googleAuthProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
+  backfillTagCodeIndexes,
   ensureUserProfile,
   fetchAbuseReports,
   fetchAlertSessions,
@@ -60,7 +57,6 @@ import {
   purchasePaidTagPack,
   seedStarterWorkspaceIfEmpty,
   setCustomFinderFingerprint,
-  TAG_PACK_CATALOG,
 } from './lib/qrscanService';
 import type {
   AbuseReport,
@@ -84,6 +80,8 @@ import { B2bConsole } from './components/B2bConsole';
 import { AdminConsole } from './components/AdminConsole';
 import { BuyTagCheckout } from './components/BuyTagCheckout';
 import { CommsSimulatorDrawer } from './components/CommsSimulatorDrawer';
+import { PublicLandingPage } from './components/PublicLandingPage';
+import { StickyScannerBar } from './components/StickyScannerBar';
 import { TagStatusText } from './components/StatusText';
 
 const PENDING_PURCHASE_STORAGE_KEY = 'qrscan_pending_public_purchase_v1';
@@ -254,8 +252,6 @@ export default function App() {
 
   // Mobile Finder Studio & Interactive Simulator state
   const [finderSelectedToken, setFinderSelectedToken] = useState<string>('');
-  const [manualLookupInput, setManualLookupInput] = useState('');
-  const [manualLookupError, setManualLookupError] = useState('');
   const [simDrawerOpen, setSimDrawerOpen] = useState(false);
   const [localSimEvents, setLocalSimEvents] = useState<LocalSimEvent[]>([]);
   const [finderFingerprint, setFinderFingerprint] = useState<string>(() =>
@@ -348,12 +344,14 @@ export default function App() {
         setAllPrivateMap(allTagRes.privateMap);
         setBatches(batchList);
         setOrgRoster(rosterList);
+        void backfillTagCodeIndexes(allTagRes.publicTags);
         if (!finderSelectedToken && allTagRes.publicTags[0]) {
           setFinderSelectedToken(allTagRes.publicTags[0].publicToken);
         }
       } else {
         setAllPublicTags(ownerTagRes.publicTags);
         setAllPrivateMap(ownerTagRes.privateMap);
+        void backfillTagCodeIndexes(ownerTagRes.publicTags);
         if (orgList[0]) {
           const [batchList, rosterList] = await Promise.all([
             fetchTagBatches(orgList[0].orgId, false),
@@ -401,6 +399,7 @@ export default function App() {
           packType: pending.packType,
           paymentMethod: pending.paymentMethod,
           paymentRef: pending.paymentRef,
+          amountOverrideInr: pending.amountInr,
         });
         sessionStorage.removeItem(PENDING_PURCHASE_STORAGE_KEY);
         await refreshWorkspace();
@@ -537,19 +536,6 @@ export default function App() {
     );
   }, [finderSelectedToken, allPublicTags, ownerPublicTags]);
 
-  const handleManualTokenScan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setManualLookupError('');
-    const raw = manualLookupInput.trim();
-    if (!raw) return;
-    const found = await fetchPublicTagByToken(raw);
-    if (!found) {
-      setManualLookupError('No tag found for that public token.');
-      return;
-    }
-    navigate(`/t/${encodeURIComponent(found.publicToken)}`);
-  };
-
   // ===========================================================================
   // PUBLIC ZERO-LOGIN SCAN ROUTE (/t/:publicToken) — ALWAYS ACCESSIBLE
   // ===========================================================================
@@ -588,8 +574,8 @@ export default function App() {
   if (location.pathname === '/buy') {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col">
-        <header className="bg-white border-b border-slate-200">
-          <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+        <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
             <Link
               to={user ? '/owner/family-tags' : '/'}
               className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
@@ -619,7 +605,9 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-10 space-y-6">
+        <StickyScannerBar />
+
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-10 space-y-6">
           {authError && (
             <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
               {authError}
@@ -654,6 +642,20 @@ export default function App() {
   }
 
   // ===========================================================================
+  // PUBLIC HOMEPAGE PREVIEW ROUTE (/public) — ACCESSIBLE EVEN WHEN SIGNED IN
+  // ===========================================================================
+  if (location.pathname === '/public') {
+    return (
+      <PublicLandingPage
+        isSignedIn={Boolean(user)}
+        signingIn={signingIn}
+        authError={authError}
+        onSignIn={handleSignIn}
+      />
+    );
+  }
+
+  // ===========================================================================
   // AUTH LOADING & SIGNED-OUT PUBLIC HOMEPAGE
   // ===========================================================================
   if (!authReady) {
@@ -666,233 +668,12 @@ export default function App() {
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col">
-        {/* Strict 3-Zone Top Bar Contract */}
-        <header className="bg-white border-b border-slate-200">
-          <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-            >
-              <ShieldCheck className="w-5 h-5 text-teal-700" />
-              QR Scan
-            </Link>
-
-            <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-              <a href="#how-it-works" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-                How It Works
-              </a>
-              <a href="#child-safety" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-                Child Privacy
-              </a>
-              <a href="#b2b-rollout" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-                Societies & Schools
-              </a>
-              <Link to="/buy" className="text-teal-800 hover:text-teal-950 font-semibold transition-colors whitespace-nowrap shrink-0">
-                Buy QR Tag
-              </Link>
-            </nav>
-
-            <div className="flex items-center gap-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleSignIn}
-                disabled={signingIn}
-                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {signingIn ? 'Signing In…' : 'Sign In'}
-              </button>
-            </div>
-          </div>
-        </header>
-
-        {/* Main Hero & Direct Scan Split */}
-        <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-12 lg:py-16 space-y-14">
-          <section className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
-            <div className="lg:col-span-7 flex flex-col justify-between space-y-6">
-              <div className="space-y-4">
-                <p className="text-xs font-medium text-teal-800">
-                  India’s Privacy-First Physical Safety Tag Platform
-                </p>
-                <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold text-slate-900 leading-[1.15] max-w-2xl">
-                  Reach vehicle owners and parents instantly, without ever exposing a phone number.
-                </h1>
-                <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                  One Family Account for urban cars, two-wheelers, and school-age children—paired with a zero-app bilingual mobile finder experience and an anonymized B2B console for housing societies and schools.
-                </p>
-              </div>
-
-              <div className="space-y-3 pt-2">
-                <div className="flex flex-wrap items-center gap-3">
-                  <Link
-                    to="/buy"
-                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <ShoppingBag className="w-4 h-4" />
-                    Buy Your QR Safety Tag (From ₹299)
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={handleSignIn}
-                    disabled={signingIn}
-                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <LogIn className="w-4 h-4" />
-                    {signingIn ? 'Opening Google Sign-In…' : 'Owner & Admin Sign In'}
-                  </button>
-                </div>
-                {authError && <p className="text-xs text-red-700">{authError}</p>}
-                <p className="text-xs text-slate-500">
-                  Pay online to receive your QR tag & 6-digit activation PIN immediately, or sign in to manage existing family tags, B2B societies, and admin batches.
-                </p>
-              </div>
-            </div>
-
-            {/* Right Direct Public Tag Lookup Card */}
-            <div
-              id="scan-token"
-              className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-6"
-            >
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-teal-800">
-                  <Smartphone className="w-4 h-4" />
-                  Zero-Login Finder Lookup
-                </div>
-                <h2 className="font-display text-lg font-bold text-slate-900">
-                  Found a QR Scan sticker?
-                </h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Finders never need an app or account. Enter a printed QR public token below to open its privacy-protected English / हिन्दी contact page directly.
-                </p>
-              </div>
-
-              <form onSubmit={handleManualTokenScan} className="space-y-3">
-                <input
-                  type="text"
-                  value={manualLookupInput}
-                  onChange={(e) => setManualLookupInput(e.target.value)}
-                  placeholder="Enter public tag token (e.g., qrX9k2Lm8p)"
-                  className="w-full h-11 px-3.5 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
-                />
-                {manualLookupError && (
-                  <p className="text-xs text-red-700">{manualLookupError}</p>
-                )}
-                <button
-                  type="submit"
-                  className="w-full h-11 inline-flex items-center justify-center gap-2 text-sm font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
-                >
-                  Open Zero-Login Finder Screen
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
-
-              <div className="pt-4 border-t border-slate-100 space-y-2 text-xs text-slate-500">
-                <div className="flex items-center gap-2">
-                  <Lock className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                  <span>Zero login to scan — mobile OTP verifies every contact request as authentic.</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                  <span>Child tags never reveal name, photo, or school; vehicle numbers stay masked.</span>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* 3-Column Feature Proof Strip */}
-          <section
-            id="how-it-works"
-            className="grid grid-cols-1 md:grid-cols-3 bg-white border border-slate-200 rounded-xl divide-y md:divide-y-0 md:divide-x divide-slate-200"
-          >
-            <div className="p-6 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-display font-semibold text-slate-900">
-                <Car className="w-4 h-4 text-teal-700" />
-                Urban Vehicle Safety
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Open public QR scan with zero login. Finders verify via 6-digit mobile OTP to send authentic WhatsApp alerts (with 60s SMS fallback) or connect masked calls.
-              </p>
-            </div>
-            <div id="child-safety" className="p-6 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-display font-semibold text-slate-900">
-                <Baby className="w-4 h-4 text-teal-700" />
-                Zero-PII Child Tags
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Zero child identity exposed on scan. OTP-verified finders alert up to 4 guardians simultaneously, bypassing quiet hours, with 112 / 1098 helplines always pinned.
-              </p>
-            </div>
-            <div id="b2b-rollout" className="p-6 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-display font-semibold text-slate-900">
-                <Building2 className="w-4 h-4 text-teal-700" />
-                RWA & School Rollouts
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Non-sequential cryptographic QR batches with scratch activation PINs and anonymized flat/bus-route activation dashboards—zero resident phone numbers leaked.
-              </p>
-            </div>
-          </section>
-
-          {/* Public Tag Packs Strip -> Routes to /buy */}
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <h2 className="font-display text-xl font-bold text-slate-900">
-                  Order a QR Safety Tag Online
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Complete checkout in 60 seconds and activate your QR sticker immediately.
-                </p>
-              </div>
-              <Link
-                to="/buy"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-800 hover:text-teal-950"
-              >
-                Go to Checkout
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {(Object.values(TAG_PACK_CATALOG)).map((pack) => (
-                <div
-                  key={pack.id}
-                  className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between space-y-4"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <h3 className="font-display text-sm font-bold text-slate-900">{pack.name}</h3>
-                      <span className="font-display text-lg font-bold text-slate-900 tabular-nums">
-                        ₹{pack.priceInr}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500">{pack.summary}</p>
-                    <ul className="space-y-1 text-xs text-slate-600 pt-1">
-                      {pack.highlights.map((h) => (
-                        <li key={h}>· {h}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <Link
-                    to="/buy"
-                    className="w-full h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors"
-                  >
-                    Order {pack.name}
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </Link>
-                </div>
-              ))}
-            </div>
-          </section>
-        </main>
-
-        <footer className="border-t border-slate-200 bg-white py-5">
-          <div className="max-w-6xl mx-auto px-6 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
-            <span>QR Scan · Physical Safety Tag Platform</span>
-            <span>English & हिन्दी · Privacy-First Architecture</span>
-          </div>
-        </footer>
-      </div>
+      <PublicLandingPage
+        isSignedIn={false}
+        signingIn={signingIn}
+        authError={authError}
+        onSignIn={handleSignIn}
+      />
     );
   }
 
@@ -965,7 +746,10 @@ export default function App() {
     },
     {
       heading: 'Tools',
-      items: [{ to: '/finder-studio', label: 'Mobile Finder Studio', icon: Smartphone }],
+      items: [
+        { to: '/finder-studio', label: 'Mobile Finder Studio', icon: Smartphone },
+        { to: '/public', label: 'Public Homepage', icon: Globe },
+      ],
     },
   ];
 

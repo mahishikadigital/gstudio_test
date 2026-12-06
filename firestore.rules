@@ -341,13 +341,22 @@ service cloud.firestore {
         data.deliveryCity is string && data.deliveryCity.size() >= 2 && data.deliveryCity.size() <= 60 &&
         data.packType in ['vehicle_single', 'child_single', 'family_combo'] &&
         data.quantity is int && data.quantity >= 1 && data.quantity <= 2 &&
-        data.amountInr is int && data.amountInr >= 99 && data.amountInr <= 10000 &&
+        data.amountInr is int && data.amountInr >= 0 && data.amountInr <= 10000 &&
         data.paymentMethod in ['upi', 'card', 'netbanking'] &&
         data.paymentRef is string && data.paymentRef.size() >= 4 && data.paymentRef.size() <= 40 &&
         data.status in ['paid', 'refunded'] &&
         data.issuedTokens is list && data.issuedTokens.size() >= 1 && data.issuedTokens.size() <= 2 &&
         data.issuedTokens[0] is string && data.issuedTokens[0].size() <= 40 &&
         data.createdAt is timestamp;
+    }
+
+    function isValidTagCodeLookup(data) {
+      return data.keys().hasAll(['tagCode', 'publicToken', 'ownerId', 'updatedAt']) &&
+        data.keys().hasOnly(['tagCode', 'publicToken', 'ownerId', 'updatedAt']) &&
+        isValidId(data.tagCode) && data.tagCode.size() >= 4 && data.tagCode.size() <= 24 &&
+        isValidId(data.publicToken) && data.publicToken.size() >= 6 && data.publicToken.size() <= 40 &&
+        data.ownerId is string && data.ownerId.size() <= 128 &&
+        data.updatedAt is timestamp;
     }
 
     // =========================================================================
@@ -786,6 +795,27 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status']);
       allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // Zero-PII Exact Tag Code Lookup (e.g., QRS-V4821 -> publicToken; never listable!)
+    match /tagCodes/{tagCode} {
+      allow get: if isValidId(tagCode);
+      allow list: if false;
+      allow create: if isValidId(tagCode) &&
+        isVerified() &&
+        isValidTagCodeLookup(incoming()) &&
+        incoming().tagCode == tagCode &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerId == request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/publicTags/$(incoming().publicToken)) &&
+            getAfter(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.ownerId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.tagCode == tagCode
+          )
+        );
+      allow update, delete: if isValidId(tagCode) && isAdmin();
     }
   }
 }

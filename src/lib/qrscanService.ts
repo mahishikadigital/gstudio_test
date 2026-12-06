@@ -310,6 +310,26 @@ export async function seedStarterWorkspaceIfEmpty(user: User): Promise<void> {
       updatedAt: ts,
     });
 
+    // Zero-PII Tag Code exact-lookup indexes for seeded tags
+    batch.set(doc(db, 'tagCodes', 'QRS-V4821'), {
+      tagCode: 'QRS-V4821',
+      publicToken: carToken,
+      ownerId: uid,
+      updatedAt: ts,
+    });
+    batch.set(doc(db, 'tagCodes', 'QRS-C7314'), {
+      tagCode: 'QRS-C7314',
+      publicToken: childToken,
+      ownerId: uid,
+      updatedAt: ts,
+    });
+    batch.set(doc(db, 'tagCodes', 'QRS-V1905'), {
+      tagCode: 'QRS-V1905',
+      publicToken: scooterToken,
+      ownerId: uid,
+      updatedAt: ts,
+    });
+
     // 4. Guardians (2 accepted, 1 pending consent)
     const g1 = sanitizeId(`grd_${uid.slice(0, 6)}_1`);
     const g2 = sanitizeId(`grd_${uid.slice(0, 6)}_2`);
@@ -472,6 +492,19 @@ export async function seedStarterWorkspaceIfEmpty(user: User): Promise<void> {
         updatedAt: ts,
       });
 
+      batch.set(doc(db, 'tagCodes', 'QRS-V9012'), {
+        tagCode: 'QRS-V9012',
+        publicToken: unactVehToken,
+        ownerId: '',
+        updatedAt: ts,
+      });
+      batch.set(doc(db, 'tagCodes', 'QRS-C5510'), {
+        tagCode: 'QRS-C5510',
+        publicToken: unactChildToken,
+        ownerId: '',
+        updatedAt: ts,
+      });
+
       // Anonymized B2B Roster entries (Zero PII!)
       batch.set(doc(db, 'orgRoster', carToken), {
         publicToken: carToken,
@@ -564,12 +597,107 @@ export async function seedStarterWorkspaceIfEmpty(user: User): Promise<void> {
 
 export async function fetchPublicTagByToken(publicToken: string): Promise<PublicTag | null> {
   const cleanToken = sanitizeId(publicToken, 40);
+  if (cleanToken.length < 6) return null;
   const path = `publicTags/${cleanToken}`;
   try {
     const snap = await getDoc(doc(db, 'publicTags', cleanToken));
     return snap.exists() ? (snap.data() as PublicTag) : null;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+function normalizeTagCodeInput(raw: string): string {
+  const upper = raw.trim().toUpperCase().replace(/\s+/g, '');
+  // Convert QRSV4821 -> QRS-V4821 automatically
+  const compactMatch = upper.match(/^QRS([VC][0-9A-Z]{3,16})$/);
+  if (compactMatch) return `QRS-${compactMatch[1]}`;
+  return upper.replace(/[^A-Z0-9_\-]/g, '').slice(0, 24);
+}
+
+export async function fetchPublicTagByCode(tagCodeRaw: string): Promise<PublicTag | null> {
+  const normalized = normalizeTagCodeInput(tagCodeRaw);
+  if (normalized.length < 4) return null;
+  try {
+    const lookupSnap = await getDoc(doc(db, 'tagCodes', normalized));
+    if (!lookupSnap.exists()) return null;
+    const data = lookupSnap.data() as { publicToken?: string };
+    if (!data.publicToken) return null;
+    return await fetchPublicTagByToken(data.publicToken);
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveTagFromScannerInput(
+  rawInput: string,
+): Promise<{ tag: PublicTag; matchedBy: 'qr_url' | 'token' | 'tag_code' } | null> {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  // Way 1: Scanned / pasted QR scan URL (/t/<token> or ?scan=<token>)
+  const pathMatch = trimmed.match(/\/t\/([a-zA-Z0-9_\-]{6,40})/);
+  const queryMatch = trimmed.match(/[?&]scan=([a-zA-Z0-9_\-]{6,40})/);
+  const extractedToken = pathMatch?.[1] || queryMatch?.[1];
+  if (extractedToken) {
+    const byUrl = await fetchPublicTagByToken(extractedToken);
+    if (byUrl) return { tag: byUrl, matchedBy: 'qr_url' };
+  }
+
+  // Way 3 check early if input looks like a Tag Code (e.g. QRS-V4821 / QRSV4821)
+  const normalizedCode = normalizeTagCodeInput(trimmed);
+  if (normalizedCode.startsWith('QRS-')) {
+    const byCode = await fetchPublicTagByCode(normalizedCode);
+    if (byCode) return { tag: byCode, matchedBy: 'tag_code' };
+  }
+
+  // Way 2: Direct Public Token lookup
+  const cleanToken = trimmed.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 40);
+  if (cleanToken.length >= 6) {
+    const byToken = await fetchPublicTagByToken(cleanToken);
+    if (byToken) return { tag: byToken, matchedBy: 'token' };
+  }
+
+  // Fallback Tag Code lookup for custom codes without QRS- prefix
+  if (normalizedCode.length >= 4) {
+    const byCodeFallback = await fetchPublicTagByCode(normalizedCode);
+    if (byCodeFallback) return { tag: byCodeFallback, matchedBy: 'tag_code' };
+  }
+
+  return null;
+}
+
+export async function backfillTagCodeIndexes(tags: PublicTag[]): Promise<void> {
+  if (tags.length === 0) return;
+  const ts = serverTimestamp();
+  const batch = writeBatch(db);
+  let pendingWrites = 0;
+
+  for (const tag of tags.slice(0, 20)) {
+    const code = normalizeTagCodeInput(tag.tagCode);
+    if (code.length < 4) continue;
+    try {
+      const existingSnap = await getDoc(doc(db, 'tagCodes', code));
+      if (!existingSnap.exists()) {
+        batch.set(doc(db, 'tagCodes', code), {
+          tagCode: code,
+          publicToken: tag.publicToken,
+          ownerId: tag.ownerId || '',
+          updatedAt: ts,
+        });
+        pendingWrites++;
+      }
+    } catch {
+      // Skip non-fatal index check errors
+    }
+  }
+
+  if (pendingWrites > 0) {
+    try {
+      await batch.commit();
+    } catch {
+      // Non-blocking best-effort backfill
+    }
   }
 }
 
@@ -1266,6 +1394,13 @@ export async function generateNonSequentialTagBatch(params: {
       updatedAt: ts,
     });
 
+    batch.set(doc(db, 'tagCodes', tagCode), {
+      tagCode,
+      publicToken,
+      ownerId: '',
+      updatedAt: ts,
+    });
+
     if (params.orgId) {
       batch.set(doc(db, 'orgRoster', publicToken), {
         publicToken,
@@ -1597,6 +1732,7 @@ export async function purchasePaidTagPack(params: {
   packType: TagPackType;
   paymentMethod: PaymentMethod;
   paymentRef?: string;
+  amountOverrideInr?: number;
 }): Promise<{
   orderId: string;
   paymentRef: string;
@@ -1604,6 +1740,13 @@ export async function purchasePaidTagPack(params: {
   issuedTags: IssuedPaidTagSummary[];
 }> {
   const pack = TAG_PACK_CATALOG[params.packType];
+  const chargedAmount =
+    typeof params.amountOverrideInr === 'number' &&
+    Number.isFinite(params.amountOverrideInr) &&
+    params.amountOverrideInr >= 0 &&
+    params.amountOverrideInr <= 10000
+      ? Math.round(params.amountOverrideInr)
+      : pack.priceInr;
   const orderId = sanitizeId(`ord_${generatePublicToken(8).toLowerCase()}`, 64);
   const paymentRef = clampStr(
     params.paymentRef || `PAY-${Math.floor(100000 + Math.random() * 900000)}`,
@@ -1654,6 +1797,13 @@ export async function purchasePaidTagPack(params: {
       updatedAt: ts,
     });
 
+    batch.set(doc(db, 'tagCodes', tagCode), {
+      tagCode,
+      publicToken,
+      ownerId: params.uid,
+      updatedAt: ts,
+    });
+
     issuedTags.push({ publicToken, tagCode, activationPin, category: cat });
   }
 
@@ -1665,7 +1815,7 @@ export async function purchasePaidTagPack(params: {
     deliveryCity: clampStr(params.deliveryCity || 'Bengaluru', 60),
     packType: params.packType,
     quantity: pack.categories.length,
-    amountInr: pack.priceInr,
+    amountInr: chargedAmount,
     paymentMethod: params.paymentMethod,
     paymentRef,
     status: 'paid',
@@ -1678,7 +1828,7 @@ export async function purchasePaidTagPack(params: {
     return {
       orderId,
       paymentRef,
-      amountInr: pack.priceInr,
+      amountInr: chargedAmount,
       issuedTags,
     };
   } catch (error) {

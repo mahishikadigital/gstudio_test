@@ -1,24 +1,31 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Car,
   Baby,
   Users,
-  CreditCard,
   Smartphone,
-  Landmark,
   CheckCircle2,
   ArrowRight,
   ShieldCheck,
   LogIn,
+  Copy,
+  Check,
+  ExternalLink,
+  FlaskConical,
 } from 'lucide-react';
 import {
   purchasePaidTagPack,
   TAG_PACK_CATALOG,
 } from '../lib/qrscanService';
+import {
+  buildUpiPaymentUri,
+  MERCHANT_PAYEE_NAME,
+  MERCHANT_UPI_ID,
+} from '../lib/paymentConfig';
 import type {
   IssuedPaidTagSummary,
-  PaymentMethod,
   PendingPublicPurchase,
   TagPackType,
 } from '../types/qrscan';
@@ -42,12 +49,21 @@ export function BuyTagCheckout({
   onOrderCompleted,
   onActivateIssuedTag,
 }: Props) {
+  const [searchParams] = useSearchParams();
   const [selectedPack, setSelectedPack] = useState<TagPackType>('vehicle_single');
   const [buyerName, setBuyerName] = useState(defaultName);
   const [buyerPhone, setBuyerPhone] = useState(defaultPhone);
   const [deliveryCity, setDeliveryCity] = useState('Bengaluru');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi');
-  const [upiId, setUpiId] = useState('owner@okhdfcbank');
+
+  // Temporary MVP Test Mode tick mark (allows manually entering ₹0 or ₹1 for live testing)
+  const [testModeEnabled, setTestModeEnabled] = useState(false);
+  const [testAmountInput, setTestAmountInput] = useState<'0' | '1'>('1');
+
+  // Merchant UPI confirmation reference (UTR / Transaction ID)
+  const [utrInput, setUtrInput] = useState('');
+  const [copiedUpi, setCopiedUpi] = useState(false);
+  const [sessionTxRef] = useState(() => `QRS${Math.floor(100000 + Math.random() * 900000)}`);
+
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState('');
 
@@ -64,13 +80,42 @@ export function BuyTagCheckout({
     null,
   );
 
+  // Respect ?pack=vehicle_single|child_single|family_combo deep links from the landing page
+  useEffect(() => {
+    const paramPack = searchParams.get('pack');
+    if (
+      paramPack === 'vehicle_single' ||
+      paramPack === 'child_single' ||
+      paramPack === 'family_combo'
+    ) {
+      setSelectedPack(paramPack);
+    }
+  }, [searchParams]);
+
   const pack = TAG_PACK_CATALOG[selectedPack];
+  const payableAmountInr = testModeEnabled ? Number(testAmountInput) : pack.priceInr;
+
+  const upiUri = useMemo(
+    () =>
+      buildUpiPaymentUri({
+        amountInr: payableAmountInr,
+        note: `QR Scan ${pack.name}`,
+        trRef: sessionTxRef,
+      }),
+    [payableAmountInr, pack.name, sessionTxRef],
+  );
+
+  const handleCopyUpi = () => {
+    navigator.clipboard?.writeText(MERCHANT_UPI_ID);
+    setCopiedUpi(true);
+    window.setTimeout(() => setCopiedUpi(false), 2000);
+  };
 
   const handlePaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     if (!buyerName.trim()) {
-      setError('Enter your name for the order receipt.');
+      setError('Enter your full name for the order receipt.');
       return;
     }
     const digits = buyerPhone.replace(/\D/g, '');
@@ -83,22 +128,29 @@ export function BuyTagCheckout({
       return;
     }
 
+    const cleanUtr = utrInput.trim().replace(/[^a-zA-Z0-9\-_]/g, '').slice(0, 32);
+    const paymentRef =
+      payableAmountInr === 0
+        ? `TEST-0-${sessionTxRef}`
+        : cleanUtr
+          ? `UPI-${cleanUtr}`
+          : testModeEnabled
+            ? `TEST-1-${sessionTxRef}`
+            : `UPI-${sessionTxRef}`;
+
     setProcessing(true);
     try {
-      // Realistic simulated gateway settlement step
-      await new Promise((r) => window.setTimeout(r, 700));
-      const paymentRef = `PAY-${Math.floor(100000 + Math.random() * 900000)}`;
+      await new Promise((r) => window.setTimeout(r, 450));
 
       if (!uid) {
-        // Public user paid -> prompt Google Sign-In to bind & issue their paid QR tag(s)
         const pending: PendingPublicPurchase = {
           packType: selectedPack,
           buyerName: buyerName.trim(),
           buyerPhone: buyerPhone.trim(),
           deliveryCity: deliveryCity.trim(),
-          paymentMethod,
+          paymentMethod: 'upi',
           paymentRef,
-          amountInr: pack.priceInr,
+          amountInr: payableAmountInr,
         };
         setPendingPublicReceipt(pending);
         return;
@@ -110,13 +162,14 @@ export function BuyTagCheckout({
         buyerPhoneRaw: buyerPhone.trim(),
         deliveryCity: deliveryCity.trim(),
         packType: selectedPack,
-        paymentMethod,
+        paymentMethod: 'upi',
         paymentRef,
+        amountOverrideInr: payableAmountInr,
       });
       setCompletedOrder(result);
       await onOrderCompleted(result.issuedTags, result.orderId);
     } catch {
-      setError('Payment could not be completed. Please retry.');
+      setError('Payment confirmation could not be recorded. Please retry.');
     } finally {
       setProcessing(false);
     }
@@ -125,12 +178,12 @@ export function BuyTagCheckout({
   // Post-payment receipt for public unauthenticated visitor
   if (pendingPublicReceipt && !uid) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 max-w-2xl mx-auto space-y-6">
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 max-w-2xl mx-auto space-y-6">
         <div className="flex items-start gap-3">
           <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <h2 className="font-display text-xl font-bold text-slate-900">
-              Payment Confirmed · ₹{pendingPublicReceipt.amountInr}
+              Payment Recorded · ₹{pendingPublicReceipt.amountInr}
             </h2>
             <p className="text-xs text-slate-500 font-mono tabular-nums">
               Ref {pendingPublicReceipt.paymentRef} · {TAG_PACK_CATALOG[pendingPublicReceipt.packType].name} · {pendingPublicReceipt.deliveryCity}
@@ -141,7 +194,7 @@ export function BuyTagCheckout({
         <div className="p-4 rounded-xl bg-teal-50/70 border border-teal-200 space-y-1.5 text-xs text-teal-950">
           <div className="font-semibold">Final Step: Claim & Activate Your Paid QR Tag</div>
           <p className="text-teal-900/90 leading-relaxed">
-            Sign in once with Google so your non-sequential QR tag and 6-digit activation PIN are issued straight into your Family Account for activation.
+            Sign in once with Google so your non-sequential QR tag and 6-digit activation PIN are issued straight into your Family Account for immediate activation.
           </p>
         </div>
 
@@ -157,10 +210,10 @@ export function BuyTagCheckout({
     );
   }
 
-  // Post-payment receipt for signed-in Owner (Tag issued as unactivated -> activate next!)
+  // Post-payment receipt for signed-in Owner
   if (completedOrder) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-slate-200">
           <div className="flex items-start gap-3">
             <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0 mt-0.5" />
@@ -229,13 +282,15 @@ export function BuyTagCheckout({
       {/* Left 7 Cols: Pack Selector */}
       <div className="lg:col-span-7 space-y-4">
         <div>
-          <h2 className="font-display text-lg font-bold text-slate-900">
-            {mode === 'owner' ? 'Buy an Additional QR Safety Tag' : 'Order Your Privacy-First QR Safety Tag'}
+          <h2 className="font-display text-xl font-bold text-slate-900">
+            {mode === 'owner'
+              ? 'Buy an Additional QR Safety Tag'
+              : 'Order Your Privacy-First QR Safety Tag'}
           </h2>
           <p className="text-xs text-slate-500 mt-1">
             {mode === 'owner'
-              ? 'Each new personal vehicle or child tag requires an annual safety plan payment before activation.'
-              : 'Select a pack below, complete payment, and immediately receive your QR code & 6-digit activation PIN.'}
+              ? 'Every new personal vehicle or child tag requires payment via UPI before unlocking activation.'
+              : 'Select a pack below, scan the single merchant UPI QR code to pay, and unlock instant tag activation.'}
           </p>
         </div>
 
@@ -286,18 +341,29 @@ export function BuyTagCheckout({
         </div>
       </div>
 
-      {/* Right 5 Cols: Payment & Order Summary */}
+      {/* Right 5 Cols: Live Single-Merchant UPI QR Payment + Temporary Test Mode Tick */}
       <form
         onSubmit={handlePaySubmit}
-        className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4"
+        className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4"
       >
         <div className="pb-3 border-b border-slate-200 flex items-center justify-between">
-          <h3 className="font-display text-sm font-semibold text-slate-900">Checkout & Payment</h3>
-          <span className="font-mono text-sm font-bold text-teal-800 tabular-nums">
-            ₹{pack.priceInr}
-          </span>
+          <div>
+            <h3 className="font-display text-sm font-semibold text-slate-900">UPI Checkout</h3>
+            <p className="text-[11px] text-slate-500">{MERCHANT_PAYEE_NAME}</p>
+          </div>
+          <div className="text-right">
+            <span className="font-mono text-lg font-bold text-teal-800 tabular-nums">
+              ₹{payableAmountInr}
+            </span>
+            {testModeEnabled && (
+              <div className="text-[10px] font-mono text-amber-700">
+                Test override (std ₹{pack.priceInr})
+              </div>
+            )}
+          </div>
         </div>
 
+        {/* Buyer Contact Details */}
         <div className="space-y-3">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
@@ -336,64 +402,120 @@ export function BuyTagCheckout({
               />
             </div>
           </div>
+        </div>
 
-          <div className="space-y-2 pt-1">
-            <label className="block text-xs font-medium text-slate-700">
-              Payment Method (Simulated Gateway)
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'upi', label: 'UPI', icon: Smartphone },
-                  { id: 'card', label: 'Card', icon: CreditCard },
-                  { id: 'netbanking', label: 'Bank', icon: Landmark },
-                ] as const
-              ).map((m) => {
-                const Icon = m.icon;
-                return (
+        {/* TEMPORARY MVP TEST MODE TICK MARK (Remove once live testing is finished) */}
+        <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={testModeEnabled}
+              onChange={(e) => setTestModeEnabled(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-amber-400 text-teal-700 focus:ring-teal-600"
+            />
+            <span className="text-xs text-amber-950 leading-snug">
+              <span className="font-semibold inline-flex items-center gap-1">
+                <FlaskConical className="w-3.5 h-3.5 text-amber-700" />
+                MVP Test Mode (Temporary)
+              </span>
+              <span className="block text-[11px] text-amber-900/80 mt-0.5">
+                Tick to manually set payable amount to ₹0 or ₹1 for live payment testing.
+              </span>
+            </span>
+          </label>
+
+          {testModeEnabled && (
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <span className="text-xs font-medium text-amber-950">Test Amount (INR):</span>
+              <div className="flex items-center gap-1.5">
+                {(['0', '1'] as const).map((amt) => (
                   <button
-                    key={m.id}
+                    key={amt}
                     type="button"
-                    onClick={() => setPaymentMethod(m.id)}
-                    className={`h-10 px-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
-                      paymentMethod === m.id
-                        ? 'border-teal-700 bg-teal-50 text-teal-950'
-                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                    onClick={() => setTestAmountInput(amt)}
+                    className={`px-3 py-1.5 text-xs font-mono font-semibold rounded-lg border transition-colors ${
+                      testAmountInput === amt
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-amber-300 hover:bg-amber-100'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
-                    {m.label}
+                    ₹{amt}
                   </button>
-                );
-              })}
+                ))}
+                <input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={1}
+                  value={testAmountInput}
+                  onChange={(e) => {
+                    const v = e.target.value === '0' ? '0' : '1';
+                    setTestAmountInput(v);
+                  }}
+                  aria-label="Manual test amount 0 or 1"
+                  className="w-16 h-8 px-2 text-xs font-mono text-center bg-white border border-amber-300 rounded-lg focus:outline-none focus:border-teal-600"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Live Merchant UPI QR Code Block (Hidden only when Test Amount is ₹0) */}
+        {payableAmountInr > 0 ? (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                <Smartphone className="w-3.5 h-3.5 text-teal-700" />
+                Scan UPI QR to Pay ₹{payableAmountInr}
+              </span>
+              <span className="text-[11px] text-slate-500">GPay · PhonePe · Paytm</span>
             </div>
 
-            {paymentMethod === 'upi' && (
+            <div className="flex flex-col items-center gap-2.5 py-2">
+              <div className="p-3 bg-white border border-slate-200 rounded-xl">
+                <QRCodeSVG value={upiUri} size={164} level="M" />
+              </div>
+
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-mono font-semibold text-slate-800">{MERCHANT_UPI_ID}</span>
+                <button
+                  type="button"
+                  onClick={handleCopyUpi}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-900"
+                >
+                  {copiedUpi ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  {copiedUpi ? 'Copied' : 'Copy UPI'}
+                </button>
+              </div>
+
+              <a
+                href={upiUri}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 hover:text-teal-950 underline underline-offset-2"
+              >
+                Open Directly in UPI App
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                UPI Transaction / UTR Reference (Optional for instant test verification)
+              </label>
               <input
                 type="text"
-                value={upiId}
-                onChange={(e) => setUpiId(e.target.value)}
-                placeholder="yourname@okaxis"
-                className="w-full h-9 px-3 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                maxLength={32}
+                value={utrInput}
+                onChange={(e) => setUtrInput(e.target.value)}
+                placeholder="e.g., 432198765432"
+                className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
               />
-            )}
+            </div>
           </div>
-        </div>
-
-        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1 text-xs">
-          <div className="flex justify-between text-slate-600">
-            <span>{pack.name} (12 months)</span>
-            <span className="font-mono tabular-nums">₹{pack.priceInr}</span>
+        ) : (
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+            <strong>₹0 Test Order Active:</strong> Skip UPI transfer and click below to immediately test tag issuance and activation.
           </div>
-          <div className="flex justify-between text-slate-600">
-            <span>Physical sticker delivery + instant digital QR</span>
-            <span className="font-mono text-emerald-700">Included</span>
-          </div>
-          <div className="flex justify-between font-semibold text-slate-900 pt-1.5 border-t border-slate-200">
-            <span>Total Payable</span>
-            <span className="font-mono tabular-nums">₹{pack.priceInr}</span>
-          </div>
-        </div>
+        )}
 
         {error && (
           <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
@@ -406,12 +528,16 @@ export function BuyTagCheckout({
           disabled={processing}
           className="w-full min-h-[48px] px-4 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-xl transition-colors"
         >
-          {processing ? 'Processing Payment…' : `Pay ₹${pack.priceInr} & Issue QR Tag`}
+          {processing
+            ? 'Issuing Your QR Tag…'
+            : payableAmountInr === 0
+              ? 'Complete ₹0 Test Order & Issue QR Tag'
+              : `Confirm ₹${payableAmountInr} UPI Payment & Issue Tag`}
         </button>
 
         <div className="flex items-center gap-2 text-[11px] text-slate-500">
           <ShieldCheck className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-          <span>Tag unlocks for activation immediately after payment confirmation.</span>
+          <span>Payments route directly to the single merchant UPI QR above.</span>
         </div>
       </form>
     </div>

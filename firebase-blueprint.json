@@ -257,6 +257,18 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orderId", "buyerUid", "buyerName", "buyerPhoneMasked", "deliveryCity", "packType", "quantity", "amountInr", "paymentMethod", "paymentRef", "status", "issuedTokens", "createdAt"]
+    },
+    "TagCodeLookup": {
+      "title": "TagCodeLookup",
+      "description": "Zero-PII exact lookup mapping from printed Tag Code (e.g., QRS-V4821) to its publicToken.",
+      "type": "object",
+      "properties": {
+        "tagCode": { "type": "string", "minLength": 4, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publicToken": { "type": "string", "minLength": 6, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tagCode", "publicToken", "ownerId", "updatedAt"]
     }
   },
   "firestore": {
@@ -283,6 +295,10 @@
     "/publicTags/{publicToken}": {
       "schema": { "$ref": "#/entities/PublicTag" },
       "description": "Zero-PII public scan projection addressable by exact non-sequential token only."
+    },
+    "/tagCodes/{tagCode}": {
+      "schema": { "$ref": "#/entities/TagCodeLookup" },
+      "description": "Zero-PII exact-match Tag Code to publicToken lookup document (non-listable)."
     },
     "/tagPrivate/{publicToken}": {
       "schema": { "$ref": "#/entities/PrivateTag" },

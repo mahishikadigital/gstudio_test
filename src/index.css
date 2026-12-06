@@ -11,6 +11,7 @@
     font-family: var(--font-sans);
     color: #0f172a;
     background-color: #f8fafc;
+    scroll-behavior: smooth;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -20,6 +21,23 @@
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes scanline {
+  0%, 100% {
+    transform: translateY(8px);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translateY(196px);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
   }
 }
 
