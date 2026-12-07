@@ -12,6 +12,10 @@ import {
   Copy,
   Layers,
   Receipt,
+  UserCog,
+  UserPlus,
+  Trash2,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
   AbuseReport,
@@ -21,28 +25,42 @@ import type {
   PlanTier,
   PrivateTag,
   PublicTag,
+  RoleAssignment,
   TagBatch,
   TagCategory,
   TagOrder,
+  UserProfile,
 } from '../types/qrscan';
 import {
+  ADMIN_EMAIL,
   adminUpdateTagStatus,
+  assignUserRoleByAdmin,
   createPartnerOrganisation,
+  deleteRoleAssignmentByAdmin,
   downloadCsvFile,
   generateNonSequentialTagBatch,
   type GeneratedTagExportRow,
+  isSuperAdminEmail,
   moderateAbuseReport,
   removeBlockRule,
   TAG_PACK_CATALOG,
 } from '../lib/qrscanService';
 import { AbuseStatusText, formatShortDateTime, TagStatusText } from './StatusText';
 
-export type AdminSection = 'batches' | 'organisations' | 'abuse-queue' | 'tag-lookup' | 'orders';
+export type AdminSection =
+  | 'users'
+  | 'batches'
+  | 'organisations'
+  | 'abuse-queue'
+  | 'tag-lookup'
+  | 'orders';
 
 interface Props {
   section: AdminSection;
   adminUid: string;
   isAdmin: boolean;
+  users: UserProfile[];
+  roleAssignments: RoleAssignment[];
   organisations: Organisation[];
   batches: TagBatch[];
   allPublicTags: PublicTag[];
@@ -59,6 +77,8 @@ export function AdminConsole({
   section,
   adminUid,
   isAdmin,
+  users,
+  roleAssignments,
   organisations,
   batches,
   allPublicTags,
@@ -86,8 +106,18 @@ export function AdminConsole({
   const [orgType, setOrgType] = useState<OrgType>('rwa');
   const [orgCity, setOrgCity] = useState('Bengaluru');
   const [orgContact, setOrgContact] = useState('');
+  const [orgAdminEmail, setOrgAdminEmail] = useState('');
   const [orgPlan, setOrgPlan] = useState<PlanTier>('society_annual');
   const [creatingOrg, setCreatingOrg] = useState(false);
+
+  // User & Role assignment state
+  const [assignEmail, setAssignEmail] = useState('');
+  const [assignRole, setAssignRole] = useState<'owner' | 'org_admin'>('org_admin');
+  const [assignOrgId, setAssignOrgId] = useState(organisations[0]?.orgId || 'org_nps_indiranagar');
+  const [assignNote, setAssignNote] = useState('');
+  const [assigningRole, setAssigningRole] = useState(false);
+  const [assignError, setAssignError] = useState('');
+  const [updatingEmail, setUpdatingEmail] = useState('');
 
   // Support Lookup state
   const [lookupQuery, setLookupQuery] = useState('');
@@ -163,14 +193,81 @@ export function AdminConsole({
         city: orgCity,
         contactName: orgContact,
         adminUid,
+        adminEmail: orgAdminEmail.trim().toLowerCase(),
         planTier: orgPlan,
       });
       setOrgName('');
       setOrgContact('');
+      setOrgAdminEmail('');
       await onRefresh();
       onNotify(`Onboarded B2B partner ${orgName}.`);
     } finally {
       setCreatingOrg(false);
+    }
+  };
+
+  const handleAssignUserRole = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAssignError('');
+    const cleanEmail = assignEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setAssignError('Enter a valid Google email address.');
+      return;
+    }
+    if (assignRole === 'org_admin' && !assignOrgId) {
+      setAssignError('Select a B2B Society or School for B2B Admin access.');
+      return;
+    }
+    setAssigningRole(true);
+    try {
+      const matchedUser = users.find((u) => u.email.toLowerCase() === cleanEmail);
+      await assignUserRoleByAdmin({
+        adminUid,
+        targetEmail: cleanEmail,
+        targetUid: matchedUser?.uid,
+        accountRole: assignRole,
+        orgId: assignRole === 'org_admin' ? assignOrgId : '',
+        previousOrgId: matchedUser?.orgId || '',
+        note: assignNote.trim(),
+      });
+      setAssignEmail('');
+      setAssignNote('');
+      await onRefresh();
+      onNotify(
+        `Assigned ${cleanEmail} as ${
+          assignRole === 'org_admin' ? 'B2B Partner Admin' : 'Single Owner'
+        }.`,
+      );
+    } catch (err) {
+      setAssignError(err instanceof Error ? err.message : 'Unable to save role assignment.');
+    } finally {
+      setAssigningRole(false);
+    }
+  };
+
+  const handleQuickRoleUpdate = async (
+    email: string,
+    targetUid: string | undefined,
+    nextRole: 'owner' | 'org_admin',
+    nextOrgId: string,
+    previousOrgId?: string,
+  ) => {
+    setUpdatingEmail(email);
+    try {
+      await assignUserRoleByAdmin({
+        adminUid,
+        targetEmail: email,
+        targetUid,
+        accountRole: nextRole,
+        orgId: nextRole === 'org_admin' ? nextOrgId : '',
+        previousOrgId,
+      });
+      await onRefresh();
+      onNotify(
+        `Updated ${email} to ${nextRole === 'org_admin' ? 'B2B Partner Admin' : 'Single Owner'}.`,
+      );
+    } finally {
+      setUpdatingEmail('');
     }
   };
 
@@ -189,6 +286,286 @@ export function AdminConsole({
       ]),
     );
   };
+
+  // =========================================================================
+  // ROUTE: /admin/users — SUPER ADMIN USER & ROLE MANAGEMENT
+  // =========================================================================
+  if (section === 'users') {
+    const orgMap = new Map(organisations.map((o) => [o.orgId, o]));
+    const assignmentByEmail = new Map(roleAssignments.map((r) => [r.email.toLowerCase(), r]));
+    const userByEmail = new Map(users.map((u) => [u.email.toLowerCase(), u]));
+    const allEmails = Array.from(
+      new Set([
+        ADMIN_EMAIL,
+        ...users.map((u) => u.email.toLowerCase()),
+        ...roleAssignments.map((r) => r.email.toLowerCase()),
+      ]),
+    );
+
+    const b2bCount = allEmails.filter((em) => {
+      if (isSuperAdminEmail(em)) return false;
+      const role = assignmentByEmail.get(em)?.accountRole || userByEmail.get(em)?.accountRole;
+      return role === 'org_admin';
+    }).length;
+    const ownerCount = allEmails.filter((em) => {
+      if (isSuperAdminEmail(em)) return false;
+      const role = assignmentByEmail.get(em)?.accountRole || userByEmail.get(em)?.accountRole || 'owner';
+      return role === 'owner';
+    }).length;
+
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="font-display text-lg sm:text-xl font-bold text-slate-950">
+            User & Role Access Control
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+            Assign any email to Single Owner access or isolated B2B Society / School access. Only{' '}
+            <span className="font-mono font-semibold text-slate-900">{ADMIN_EMAIL}</span> holds Super Admin control.
+          </p>
+        </div>
+
+        {/* Role Governance Summary Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 bg-white border border-slate-200 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+          <div className="p-4 sm:p-5">
+            <div className="text-xs font-medium text-slate-600">Super Admin (Locked)</div>
+            <div className="mt-1 font-mono text-sm font-bold text-teal-800 truncate">
+              {ADMIN_EMAIL}
+            </div>
+          </div>
+          <div className="p-4 sm:p-5">
+            <div className="text-xs font-medium text-slate-600">B2B Society / School Admins</div>
+            <div className="mt-1 font-display text-2xl font-bold text-slate-950 tabular-nums">
+              {b2bCount}
+            </div>
+          </div>
+          <div className="p-4 sm:p-5">
+            <div className="text-xs font-medium text-slate-600">Single Owner Accounts</div>
+            <div className="mt-1 font-display text-2xl font-bold text-slate-950 tabular-nums">
+              {ownerCount}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Assign / Pre-Assign Email Form */}
+          <form
+            onSubmit={handleAssignUserRole}
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          >
+            <div className="flex items-center gap-2">
+              <UserPlus className="w-4 h-4 text-teal-700" />
+              <h3 className="font-display text-sm sm:text-base font-bold text-slate-950">
+                Assign User or B2B Partner Access
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Works for existing users and pre-authorizes new emails before their first Google sign-in.
+            </p>
+
+            <div className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  User Google Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={assignEmail}
+                  onChange={(e) => setAssignEmail(e.target.value)}
+                  placeholder="e.g., pintu.collegedunia@gmail.com"
+                  className="w-full h-11 px-3.5 text-sm text-slate-950 placeholder:text-slate-500 border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  Dashboard Access Level
+                </label>
+                <select
+                  value={assignRole}
+                  onChange={(e) => setAssignRole(e.target.value as 'owner' | 'org_admin')}
+                  className="w-full h-11 px-3 text-sm text-slate-950 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
+                >
+                  <option value="owner">Single Owner (Owner Dashboard Only)</option>
+                  <option value="org_admin">B2B Admin (Society / School Section Only)</option>
+                </select>
+              </div>
+
+              {assignRole === 'org_admin' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1">
+                    Assigned Society / School
+                  </label>
+                  <select
+                    value={assignOrgId}
+                    onChange={(e) => setAssignOrgId(e.target.value)}
+                    className="w-full h-11 px-3 text-sm text-slate-950 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
+                  >
+                    {organisations.map((o) => (
+                      <option key={o.orgId} value={o.orgId}>
+                        {o.name} ({o.orgType.toUpperCase()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  Admin Note (optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={140}
+                  value={assignNote}
+                  onChange={(e) => setAssignNote(e.target.value)}
+                  placeholder="e.g., B2B School Coordinator"
+                  className="w-full h-11 px-3.5 text-sm text-slate-950 placeholder:text-slate-500 border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
+                />
+              </div>
+            </div>
+
+            {assignError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                {assignError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={assigningRole}
+              className="w-full min-h-[44px] text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors"
+            >
+              {assigningRole ? 'Saving Role Assignment…' : 'Save Role Access'}
+            </button>
+          </form>
+
+          {/* Directory of Users & Role Rules */}
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <UserCog className="w-4 h-4 text-teal-700" />
+                <h3 className="font-display text-sm sm:text-base font-bold text-slate-950">
+                  Assigned Accounts & Access Directory ({allEmails.length})
+                </h3>
+              </div>
+            </div>
+
+            <div className="divide-y divide-slate-200">
+              {allEmails.map((em) => {
+                const isRootSuperAdmin = isSuperAdminEmail(em);
+                const prof = userByEmail.get(em);
+                const rule = assignmentByEmail.get(em);
+                const currentRole = isRootSuperAdmin
+                  ? 'super_admin'
+                  : rule?.accountRole || prof?.accountRole || 'owner';
+                const currentOrgId = isRootSuperAdmin
+                  ? ''
+                  : rule?.orgId || prof?.orgId || '';
+                const assignedOrg = currentOrgId ? orgMap.get(currentOrgId) : undefined;
+                const busy = updatingEmail === em;
+
+                return (
+                  <div
+                    key={em}
+                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-slate-950 truncate">
+                          {prof?.displayName || em.split('@')[0]}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span
+                          className={`text-xs font-semibold ${
+                            isRootSuperAdmin
+                              ? 'text-teal-800'
+                              : currentRole === 'org_admin'
+                                ? 'text-indigo-800'
+                                : 'text-slate-700'
+                          }`}
+                        >
+                          {isRootSuperAdmin
+                            ? 'Super Admin'
+                            : currentRole === 'org_admin'
+                              ? 'B2B Partner Admin'
+                              : 'Single Owner'}
+                        </span>
+                      </div>
+                      <div className="font-mono text-xs text-slate-700 break-all">{em}</div>
+                      <div className="text-xs text-slate-600">
+                        {isRootSuperAdmin
+                          ? 'Full platform governance · Locked'
+                          : currentRole === 'org_admin'
+                            ? `B2B Access Only → ${assignedOrg?.name || currentOrgId || 'Select Organisation'}`
+                            : 'Owner Dashboard Only (Family Tags, Alerts, Guardians)'}
+                        {!prof && !isRootSuperAdmin ? ' · Pre-authorized (awaiting first login)' : ''}
+                      </div>
+                    </div>
+
+                    {isRootSuperAdmin ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 shrink-0">
+                        <ShieldCheck className="w-4 h-4" />
+                        Locked Super Admin
+                      </span>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <select
+                          aria-label={`Change role for ${em}`}
+                          disabled={busy}
+                          value={currentRole === 'org_admin' ? `org:${currentOrgId}` : 'owner'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === 'owner') {
+                              handleQuickRoleUpdate(em, prof?.uid, 'owner', '', currentOrgId);
+                            } else if (val.startsWith('org:')) {
+                              handleQuickRoleUpdate(
+                                em,
+                                prof?.uid,
+                                'org_admin',
+                                val.slice(4),
+                                currentOrgId,
+                              );
+                            }
+                          }}
+                          className="min-h-[42px] px-3 text-xs font-medium text-slate-900 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
+                        >
+                          <option value="owner">Single Owner Only</option>
+                          {organisations.map((o) => (
+                            <option key={o.orgId} value={`org:${o.orgId}`}>
+                              B2B: {o.name}
+                            </option>
+                          ))}
+                        </select>
+
+                        {rule && !prof && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteRoleAssignmentByAdmin(rule.emailKey);
+                              await onRefresh();
+                              onNotify(`Removed pre-assigned rule for ${em}.`);
+                            }}
+                            aria-label={`Remove pre-assignment for ${em}`}
+                            className="min-h-[42px] min-w-[42px] flex items-center justify-center text-slate-600 hover:text-red-700 hover:bg-red-50 border border-slate-200 rounded-lg"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // =========================================================================
   // ROUTE: /admin/batches
@@ -415,18 +792,26 @@ export function AdminConsole({
             </div>
             <div className="divide-y divide-slate-100">
               {organisations.map((o) => (
-                <div key={o.orgId} className="px-5 py-4 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">{o.name}</div>
-                    <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
-                      <span className="uppercase font-mono text-[11px]">{o.orgType}</span>
+                <div
+                  key={o.orgId}
+                  className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-950">{o.name}</div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 mt-0.5">
+                      <span className="uppercase font-mono text-[11px] font-semibold">{o.orgType}</span>
                       <span aria-hidden="true">·</span>
                       <span>{o.city}</span>
                       <span aria-hidden="true">·</span>
                       <span>{o.contactName}</span>
                     </div>
+                    {o.adminEmail && (
+                      <div className="text-xs text-teal-800 font-mono mt-1">
+                        B2B Login: {o.adminEmail}
+                      </div>
+                    )}
                   </div>
-                  <span className="font-mono text-xs text-slate-600 whitespace-nowrap">
+                  <span className="font-mono text-xs text-slate-700 whitespace-nowrap">
                     {o.planTier.replace('_', ' ')}
                   </span>
                 </div>
@@ -440,13 +825,13 @@ export function AdminConsole({
           >
             <div className="flex items-center gap-2">
               <Building2 className="w-4 h-4 text-teal-700" />
-              <h3 className="font-display text-sm font-semibold text-slate-900">
+              <h3 className="font-display text-sm font-semibold text-slate-950">
                 Onboard B2B Partner Organisation
               </h3>
             </div>
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
                   Organisation Name
                 </label>
                 <input
@@ -455,16 +840,16 @@ export function AdminConsole({
                   value={orgName}
                   onChange={(e) => setOrgName(e.target.value)}
                   placeholder="e.g., Sobha Dream Acres RWA"
-                  className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="w-full h-11 px-3 text-sm text-slate-950 placeholder:text-slate-500 border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Partner Type</label>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1">Partner Type</label>
                   <select
                     value={orgType}
                     onChange={(e) => setOrgType(e.target.value as OrgType)}
-                    className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg"
+                    className="w-full h-11 px-3 text-sm text-slate-950 bg-white border border-slate-300 rounded-lg"
                   >
                     <option value="rwa">Housing Society (RWA)</option>
                     <option value="school">School / Campus</option>
@@ -472,18 +857,18 @@ export function AdminConsole({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">City</label>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1">City</label>
                   <input
                     type="text"
                     required
                     value={orgCity}
                     onChange={(e) => setOrgCity(e.target.value)}
-                    className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg"
+                    className="w-full h-11 px-3 text-sm text-slate-950 border border-slate-300 rounded-lg"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
                   Coordinator Name & Role
                 </label>
                 <input
@@ -492,15 +877,27 @@ export function AdminConsole({
                   value={orgContact}
                   onChange={(e) => setOrgContact(e.target.value)}
                   placeholder="e.g., Suresh Kulkarni (Estate Manager)"
-                  className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg"
+                  className="w-full h-11 px-3 text-sm text-slate-950 placeholder:text-slate-500 border border-slate-300 rounded-lg"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Contract Tier</label>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  Assigned B2B Admin Google Email (optional)
+                </label>
+                <input
+                  type="email"
+                  value={orgAdminEmail}
+                  onChange={(e) => setOrgAdminEmail(e.target.value)}
+                  placeholder="e.g., coordinator@school.edu"
+                  className="w-full h-11 px-3 text-sm text-slate-950 placeholder:text-slate-500 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">Contract Tier</label>
                 <select
                   value={orgPlan}
                   onChange={(e) => setOrgPlan(e.target.value as PlanTier)}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg"
+                  className="w-full h-11 px-3 text-sm text-slate-950 bg-white border border-slate-300 rounded-lg"
                 >
                   <option value="pilot">Pilot Rollout</option>
                   <option value="society_annual">Society Annual Contract</option>
@@ -512,7 +909,7 @@ export function AdminConsole({
             <button
               type="submit"
               disabled={creatingOrg}
-              className="w-full h-10 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg"
+              className="w-full min-h-[44px] text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg"
             >
               {creatingOrg ? 'Onboarding…' : 'Create Partner Organisation'}
             </button>

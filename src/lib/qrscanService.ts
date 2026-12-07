@@ -34,6 +34,7 @@ import type {
   PlanTier,
   PrivateTag,
   PublicTag,
+  RoleAssignment,
   SimulatedComm,
   TagBatch,
   TagCategory,
@@ -44,6 +45,14 @@ import type {
 } from '../types/qrscan';
 
 export const ADMIN_EMAIL = 'mahishika.digital@gmail.com';
+export const DEFAULT_B2B_SCHOOL_EMAIL = 'pintu.collegedunia@gmail.com';
+export const DEFAULT_B2B_SCHOOL_ORG_ID = 'org_nps_indiranagar';
+export const DEFAULT_OWNER_EMAIL = 'designerpin2@gmail.com';
+
+export function emailToKey(email: string): string {
+  const cleaned = email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+  return cleaned.slice(0, 120) || 'user_email';
+}
 
 const TOKEN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 
@@ -150,20 +159,75 @@ function addDaysIso(days: number): string {
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
+  const normalizedEmail = (user.email || '').trim().toLowerCase();
+  const superAdmin = isSuperAdminEmail(normalizedEmail);
+
   try {
+    // Check if Super Admin created an explicit roleAssignment for this email
+    let assignedRole: 'owner' | 'org_admin' | null = null;
+    let assignedOrgId = '';
+
+    if (!superAdmin && normalizedEmail) {
+      try {
+        const raSnap = await getDocs(
+          query(collection(db, 'roleAssignments'), where('email', '==', normalizedEmail), limit(1)),
+        );
+        if (!raSnap.empty) {
+          const ra = raSnap.docs[0].data() as RoleAssignment;
+          assignedRole = ra.accountRole;
+          assignedOrgId = ra.accountRole === 'org_admin' ? ra.orgId || '' : '';
+        }
+      } catch {
+        // Non-fatal if no assignment exists yet
+      }
+
+      // Built-in default B2B School account if not explicitly overridden by Super Admin
+      if (assignedRole === null && normalizedEmail === DEFAULT_B2B_SCHOOL_EMAIL) {
+        assignedRole = 'org_admin';
+        assignedOrgId = DEFAULT_B2B_SCHOOL_ORG_ID;
+      }
+    }
+
+    const desiredRole = superAdmin ? ('super_admin' as const) : assignedRole || ('owner' as const);
+    const desiredOrgId = superAdmin ? 'org_prestige_rwa' : desiredRole === 'org_admin' ? assignedOrgId : '';
+
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      return snap.data() as UserProfile;
+      const existing = snap.data() as UserProfile;
+      // Keep role in sync with authoritative Super Admin / B2B assignment
+      if (
+        (superAdmin && existing.accountRole !== 'super_admin') ||
+        (!superAdmin &&
+          desiredRole === 'org_admin' &&
+          (existing.accountRole !== 'org_admin' || existing.orgId !== desiredOrgId))
+      ) {
+        try {
+          await updateDoc(ref, {
+            accountRole: desiredRole,
+            orgId: desiredOrgId,
+            updatedAt: serverTimestamp(),
+          });
+          const refreshed = await getDoc(ref);
+          return refreshed.data() as UserProfile;
+        } catch {
+          return { ...existing, accountRole: desiredRole, orgId: desiredOrgId };
+        }
+      }
+      // If Super Admin explicitly changed a roleAssignment to 'owner', reflect it
+      if (!superAdmin && assignedRole === 'owner' && existing.accountRole !== 'owner') {
+        return { ...existing, accountRole: 'owner', orgId: '' };
+      }
+      return existing;
     }
-    const admin = isSuperAdminEmail(user.email);
+
     const profilePayload = {
       uid: user.uid,
-      displayName: clampStr(user.displayName || user.email?.split('@')[0] || 'Family Member', 80),
-      email: clampStr(user.email || 'owner@example.com', 120),
+      displayName: clampStr(user.displayName || normalizedEmail.split('@')[0] || 'Family Member', 80),
+      email: clampStr(normalizedEmail || 'owner@example.com', 120),
       phone: '+91 98450 22190',
       preferredLang: 'en' as FinderLang,
-      accountRole: admin ? ('super_admin' as const) : ('owner' as const),
-      orgId: admin ? 'org_prestige_rwa' : '',
+      accountRole: desiredRole,
+      orgId: desiredOrgId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -192,9 +256,70 @@ export async function updateUserProfileSettings(
   }
 }
 
+export async function ensureDefaultRoleBindings(adminUid: string): Promise<void> {
+  const ts = serverTimestamp();
+  try {
+    // 1. Ensure NPS Indiranagar school has pintu.collegedunia@gmail.com bound as B2B adminEmail
+    const npsRef = doc(db, 'organisations', DEFAULT_B2B_SCHOOL_ORG_ID);
+    const npsSnap = await getDoc(npsRef);
+    if (npsSnap.exists()) {
+      const npsData = npsSnap.data() as Organisation;
+      if (!npsData.adminEmail) {
+        await updateDoc(npsRef, {
+          adminEmail: DEFAULT_B2B_SCHOOL_EMAIL,
+          updatedAt: ts,
+        });
+      }
+    }
+
+    // 2. Ensure default role assignment records exist so Super Admin sees & can edit them
+    const defaults: {
+      email: string;
+      accountRole: 'owner' | 'org_admin';
+      orgId: string;
+      note: string;
+    }[] = [
+      {
+        email: DEFAULT_B2B_SCHOOL_EMAIL,
+        accountRole: 'org_admin',
+        orgId: DEFAULT_B2B_SCHOOL_ORG_ID,
+        note: 'B2B School Access (NPS Indiranagar)',
+      },
+      {
+        email: DEFAULT_OWNER_EMAIL,
+        accountRole: 'owner',
+        orgId: '',
+        note: 'Single Family Owner Account',
+      },
+    ];
+
+    for (const def of defaults) {
+      const key = emailToKey(def.email);
+      const raRef = doc(db, 'roleAssignments', key);
+      const raSnap = await getDoc(raRef);
+      if (!raSnap.exists()) {
+        await setDoc(raRef, {
+          emailKey: key,
+          email: def.email,
+          accountRole: def.accountRole,
+          orgId: def.orgId,
+          assignedByUid: adminUid,
+          note: def.note,
+          updatedAt: ts,
+        });
+      }
+    }
+  } catch {
+    // Non-blocking best-effort default binding
+  }
+}
+
 export async function seedStarterWorkspaceIfEmpty(user: User): Promise<void> {
   const uid = user.uid;
   const admin = isSuperAdminEmail(user.email);
+  // Seed demo starter tags/organisations strictly once for the Super Admin account
+  // so regular Owner / B2B sign-ups start clean with zero tagCode collisions.
+  if (!admin) return;
   try {
     const existingTags = await getDocs(
       query(collection(db, 'publicTags'), where('ownerId', '==', uid), limit(1)),
@@ -383,6 +508,7 @@ export async function seedStarterWorkspaceIfEmpty(user: User): Promise<void> {
         city: 'Bengaluru',
         contactName: 'Col. Rajesh Menon (Secretary)',
         adminUid: uid,
+        adminEmail: '',
         planTier: 'society_annual',
         createdAt: ts,
         updatedAt: ts,
@@ -395,6 +521,7 @@ export async function seedStarterWorkspaceIfEmpty(user: User): Promise<void> {
         city: 'Bengaluru',
         contactName: 'Anitha Krishnan (Transport Lead)',
         adminUid: uid,
+        adminEmail: DEFAULT_B2B_SCHOOL_EMAIL,
         planTier: 'school_campus',
         createdAt: ts,
         updatedAt: ts,
@@ -1293,25 +1420,146 @@ export async function createPartnerOrganisation(params: {
   city: string;
   contactName: string;
   adminUid: string;
+  adminEmail?: string;
   planTier: PlanTier;
 }): Promise<string> {
   const orgId = sanitizeId(`org_${generatePublicToken(6).toLowerCase()}`, 64);
   const ts = serverTimestamp();
+  const normalizedAdminEmail = clampStr((params.adminEmail || '').trim().toLowerCase(), 120);
   try {
-    await setDoc(doc(db, 'organisations', orgId), {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'organisations', orgId), {
       orgId,
       name: clampStr(params.name, 100),
       orgType: params.orgType,
       city: clampStr(params.city, 60),
       contactName: clampStr(params.contactName, 80),
       adminUid: params.adminUid,
+      adminEmail: normalizedAdminEmail,
       planTier: params.planTier,
       createdAt: ts,
       updatedAt: ts,
     });
+    if (normalizedAdminEmail && !isSuperAdminEmail(normalizedAdminEmail)) {
+      const key = emailToKey(normalizedAdminEmail);
+      batch.set(doc(db, 'roleAssignments', key), {
+        emailKey: key,
+        email: normalizedAdminEmail,
+        accountRole: 'org_admin',
+        orgId,
+        assignedByUid: params.adminUid,
+        note: clampStr(`Assigned B2B admin for ${params.name}`, 160),
+        updatedAt: ts,
+      });
+    }
+    await batch.commit();
     return orgId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `organisations/${orgId}`);
+  }
+}
+
+export async function fetchAllUsers(): Promise<UserProfile[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(100)));
+    return snap.docs
+      .map((d) => d.data() as UserProfile)
+      .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+export async function fetchRoleAssignments(): Promise<RoleAssignment[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'roleAssignments'), limit(100)));
+    return snap.docs
+      .map((d) => d.data() as RoleAssignment)
+      .sort((a, b) => (b.updatedAt?.toMillis() ?? 0) - (a.updatedAt?.toMillis() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'roleAssignments');
+  }
+}
+
+export async function assignUserRoleByAdmin(params: {
+  adminUid: string;
+  targetEmail: string;
+  targetUid?: string;
+  accountRole: 'owner' | 'org_admin';
+  orgId: string;
+  note?: string;
+  previousOrgId?: string;
+}): Promise<void> {
+  const email = clampStr(params.targetEmail.trim().toLowerCase(), 120);
+  if (!email || !email.includes('@')) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (isSuperAdminEmail(email)) {
+    throw new Error('Super Admin role is permanently locked to mahishika.digital@gmail.com.');
+  }
+  const emailKey = emailToKey(email);
+  const nextOrgId = params.accountRole === 'org_admin' ? clampStr(params.orgId, 64) : '';
+  const ts = serverTimestamp();
+  const batch = writeBatch(db);
+
+  batch.set(doc(db, 'roleAssignments', emailKey), {
+    emailKey,
+    email,
+    accountRole: params.accountRole,
+    orgId: nextOrgId,
+    assignedByUid: params.adminUid,
+    note: clampStr(
+      params.note ||
+        (params.accountRole === 'org_admin' ? 'Assigned B2B Partner Admin' : 'Single Owner Access'),
+      160,
+    ),
+    updatedAt: ts,
+  });
+
+  if (params.targetUid) {
+    batch.update(doc(db, 'users', params.targetUid), {
+      accountRole: params.accountRole,
+      orgId: nextOrgId,
+      updatedAt: ts,
+    });
+  }
+
+  if (params.accountRole === 'org_admin' && nextOrgId) {
+    batch.update(doc(db, 'organisations', nextOrgId), {
+      adminEmail: email,
+      ...(params.targetUid ? { adminUid: params.targetUid } : {}),
+      updatedAt: ts,
+    });
+  } else if (params.previousOrgId) {
+    try {
+      const prevSnap = await getDoc(doc(db, 'organisations', params.previousOrgId));
+      if (prevSnap.exists()) {
+        const prevOrg = prevSnap.data() as Organisation;
+        if (prevOrg.adminEmail?.toLowerCase() === email || prevOrg.adminUid === params.targetUid) {
+          batch.update(doc(db, 'organisations', params.previousOrgId), {
+            adminEmail: '',
+            adminUid: params.adminUid,
+            updatedAt: ts,
+          });
+        }
+      }
+    } catch {
+      // Ignore optional previous org cleanup errors
+    }
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `roleAssignments/${emailKey}`);
+  }
+}
+
+export async function deleteRoleAssignmentByAdmin(emailKey: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'roleAssignments', sanitizeId(emailKey, 128)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `roleAssignments/${emailKey}`);
   }
 }
 
@@ -1570,6 +1818,18 @@ export async function fetchAllAdminTags(): Promise<{
   }
 }
 
+export async function fetchOrgPublicTags(orgId: string): Promise<PublicTag[]> {
+  if (!orgId) return [];
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'publicTags'), where('orgId', '==', orgId), limit(50)),
+    );
+    return snap.docs.map((d) => d.data() as PublicTag);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'publicTags');
+  }
+}
+
 export async function fetchOwnerGuardians(uid: string): Promise<Guardian[]> {
   try {
     const snap = await getDocs(
@@ -1611,13 +1871,55 @@ export async function fetchSimulatedComms(uid: string, isAdmin: boolean): Promis
   }
 }
 
-export async function fetchOrganisations(uid: string, isAdmin: boolean): Promise<Organisation[]> {
+export async function fetchOrganisations(
+  uid: string,
+  isAdmin: boolean,
+  userEmail?: string | null,
+  assignedOrgId?: string,
+): Promise<Organisation[]> {
   try {
-    const q = isAdmin
-      ? query(collection(db, 'organisations'), limit(50))
-      : query(collection(db, 'organisations'), where('adminUid', '==', uid), limit(20));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as Organisation);
+    if (isAdmin) {
+      const snap = await getDocs(query(collection(db, 'organisations'), limit(50)));
+      return snap.docs.map((d) => d.data() as Organisation);
+    }
+
+    const byId = new Map<string, Organisation>();
+    const normalizedEmail = (userEmail || '').trim().toLowerCase();
+
+    const queries = [
+      getDocs(query(collection(db, 'organisations'), where('adminUid', '==', uid), limit(20))),
+    ];
+    if (normalizedEmail) {
+      queries.push(
+        getDocs(
+          query(collection(db, 'organisations'), where('adminEmail', '==', normalizedEmail), limit(20)),
+        ),
+      );
+    }
+
+    const results = await Promise.allSettled(queries);
+    for (const res of results) {
+      if (res.status === 'fulfilled') {
+        res.value.docs.forEach((d) => {
+          const org = d.data() as Organisation;
+          byId.set(org.orgId, org);
+        });
+      }
+    }
+
+    if (assignedOrgId && !byId.has(assignedOrgId)) {
+      try {
+        const directSnap = await getDoc(doc(db, 'organisations', assignedOrgId));
+        if (directSnap.exists()) {
+          const org = directSnap.data() as Organisation;
+          byId.set(org.orgId, org);
+        }
+      } catch {
+        // Ignore if user is not authorized for that orgId
+      }
+    }
+
+    return Array.from(byId.values());
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'organisations');
   }

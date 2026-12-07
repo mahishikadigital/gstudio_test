@@ -28,6 +28,7 @@
         "city": { "type": "string", "minLength": 2, "maxLength": 60 },
         "contactName": { "type": "string", "minLength": 2, "maxLength": 80 },
         "adminUid": { "type": "string", "maxLength": 128 },
+        "adminEmail": { "type": "string", "maxLength": 120 },
         "planTier": { "type": "string", "enum": ["pilot", "society_annual", "school_campus", "dealer_pack"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -269,6 +270,21 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["tagCode", "publicToken", "ownerId", "updatedAt"]
+    },
+    "RoleAssignment": {
+      "title": "RoleAssignment",
+      "description": "Super-Admin-managed email role mapping assigning single owner or B2B organisation admin access.",
+      "type": "object",
+      "properties": {
+        "emailKey": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "accountRole": { "type": "string", "enum": ["owner", "org_admin"] },
+        "orgId": { "type": "string", "maxLength": 64 },
+        "assignedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailKey", "email", "accountRole", "orgId", "assignedByUid", "note", "updatedAt"]
     }
   },
   "firestore": {
@@ -331,6 +347,10 @@
     "/blockRules/{blockKey}": {
       "schema": { "$ref": "#/entities/BlockRule" },
       "description": "Per-tag and global finder block rules enforced during alert creation."
+    },
+    "/roleAssignments/{emailKey}": {
+      "schema": { "$ref": "#/entities/RoleAssignment" },
+      "description": "Super-Admin-managed email-to-role assignments controlling Owner vs B2B access."
     }
   }
 }

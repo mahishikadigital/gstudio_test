@@ -19,6 +19,9 @@ import {
   CheckCircle2,
   AlertTriangle,
   ShieldAlert,
+  Menu,
+  X,
+  UserPlus,
 } from 'lucide-react';
 import { TAG_PACK_CATALOG } from '../lib/qrscanService';
 import { StickyScannerBar } from './StickyScannerBar';
@@ -30,9 +33,11 @@ import societyRolloutImg from '../assets/images/story_society_rollout_1796544822
 
 interface Props {
   isSignedIn?: boolean;
+  dashboardPath?: string;
   signingIn: boolean;
   authError: string;
-  onSignIn: () => void;
+  onLogin: () => void;
+  onCreateAccount: () => void;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -119,44 +124,63 @@ function ResilientEditorialImage({
   );
 }
 
-export function PublicLandingPage({ isSignedIn = false, signingIn, authError, onSignIn }: Props) {
+export function PublicLandingPage({
+  isSignedIn = false,
+  dashboardPath = '/owner/family-tags',
+  signingIn,
+  authError,
+  onLogin,
+  onCreateAccount,
+}: Props) {
   const [demoScenario, setDemoScenario] = useState<'vehicle' | 'child'>('vehicle');
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* Strict 3-Zone Top Bar Contract (Sticky at top:0) */}
+      {/* Sticky Top Menu Bar with Login + Create Free Account */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          <Link
-            to="/"
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-          >
-            QR Scan
-          </Link>
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-300 text-slate-800 hover:bg-slate-100"
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
+            <Link
+              to="/"
+              className="inline-flex items-center gap-2 font-display text-base sm:text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
+            >
+              <ShieldCheck className="w-5 h-5 text-teal-700" />
+              QR Scan
+            </Link>
+          </div>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-700">
             <a
               href="#the-problem"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-teal-800 transition-colors whitespace-nowrap shrink-0"
             >
               The Problem
             </a>
             <a
               href="#how-it-works"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-teal-800 transition-colors whitespace-nowrap shrink-0"
             >
               How It Works
             </a>
             <a
               href="#use-cases"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-teal-800 transition-colors whitespace-nowrap shrink-0"
             >
               Use Cases
             </a>
             <a
               href="#pricing"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-teal-800 transition-colors whitespace-nowrap shrink-0"
             >
               Pricing
             </a>
@@ -168,37 +192,75 @@ export function PublicLandingPage({ isSignedIn = false, signingIn, authError, on
             </Link>
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {isSignedIn ? (
               <Link
-                to="/owner/family-tags"
-                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                to={dashboardPath}
+                className="min-h-[40px] px-3.5 sm:px-4 inline-flex items-center justify-center text-xs sm:text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Open Dashboard
               </Link>
             ) : (
-              <button
-                type="button"
-                onClick={onSignIn}
-                disabled={signingIn}
-                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {signingIn ? 'Signing In…' : 'Sign In'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onLogin}
+                  disabled={signingIn}
+                  className="min-h-[40px] px-2.5 sm:px-4 text-xs sm:text-sm font-semibold text-slate-900 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {signingIn ? 'Signing In…' : 'Login'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onCreateAccount}
+                  disabled={signingIn}
+                  className="min-h-[40px] px-2.5 sm:px-4 text-xs sm:text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  Create Free Account
+                </button>
+              </>
             )}
           </div>
         </div>
+
+        {/* Mobile Navigation Drawer */}
+        {mobileMenuOpen && (
+          <div className="lg:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1">
+            {[
+              { href: '#the-problem', label: 'The Problem' },
+              { href: '#how-it-works', label: 'How It Works' },
+              { href: '#use-cases', label: 'Use Cases' },
+              { href: '#pricing', label: 'Pricing' },
+            ].map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                onClick={() => setMobileMenuOpen(false)}
+                className="block min-h-[44px] px-3 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-100 rounded-lg"
+              >
+                {item.label}
+              </a>
+            ))}
+            <Link
+              to="/buy"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block min-h-[44px] px-3 py-2.5 text-sm font-semibold text-teal-800 hover:bg-teal-50 rounded-lg"
+            >
+              Buy QR Safety Tag
+            </Link>
+          </div>
+        )}
       </header>
 
-      {/* Pinned 3-Way Scanner & Finder Bar (QR Camera / Token / Tag Code) */}
-      <StickyScannerBar />
+      {/* Large 320–340px Search & 3-Way Scanner Stage directly below Menu Bar */}
+      <StickyScannerBar variant="hero" />
 
       <main className="flex-1">
         {/* ================================================================= */}
         {/* SECTION 1: HERO STORY + MOTION GRAPHIC OVERLAY                    */}
         {/* ================================================================= */}
         <section className="relative overflow-hidden bg-white border-b border-slate-200">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 lg:py-20">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 lg:py-16">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
               {/* Left Copy Column */}
               <motion.div
@@ -208,61 +270,75 @@ export function PublicLandingPage({ isSignedIn = false, signingIn, authError, on
                 className="lg:col-span-6 flex flex-col justify-between space-y-7"
               >
                 <div className="space-y-5">
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-teal-800">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-teal-800">
                     <span>Zero-PII Vehicle & Child Safety Tags</span>
-                    <span aria-hidden="true" className="text-slate-300">
+                    <span aria-hidden="true" className="text-slate-400">
                       ·
                     </span>
-                    <span className="text-slate-500">English & हिन्दी · Built for Urban India</span>
+                    <span className="text-slate-600 font-medium">
+                      English & हिन्दी · Built for Urban India
+                    </span>
                   </div>
 
-                  <h1 className="font-display text-3xl sm:text-4xl lg:text-[46px] font-bold text-slate-950 leading-[1.12] tracking-tight">
+                  <h1 className="font-display text-3xl sm:text-4xl lg:text-[42px] font-bold text-slate-950 leading-[1.15] tracking-tight">
                     Never leave your phone number on a windshield—or your child’s name on a backpack.
                   </h1>
 
-                  <p className="text-base text-slate-600 leading-relaxed max-w-xl">
+                  <p className="text-base text-slate-700 leading-relaxed max-w-xl">
                     Every day, parked cars block driveways, headlights drain batteries, and children get separated in crowded places. QR Scan lets any helpful bystander reach you in seconds through OTP-verified WhatsApp, SMS fallback, and masked calls—while keeping your personal number and child identity completely invisible.
                   </p>
                 </div>
 
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center gap-3">
-                    <Link
-                      to="/buy"
-                      className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors whitespace-nowrap"
-                    >
-                      <ShoppingBag className="w-4 h-4" />
-                      Order Your QR Safety Tag — ₹299
-                    </Link>
-
                     {isSignedIn ? (
-                      <Link
-                        to="/owner/family-tags"
-                        className="inline-flex items-center gap-2 px-5 py-3.5 text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap"
-                      >
-                        <ArrowRight className="w-4 h-4" />
-                        Back to My Dashboard
-                      </Link>
+                      <>
+                        <Link
+                          to="/buy"
+                          className="min-h-[48px] inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors whitespace-nowrap"
+                        >
+                          <ShoppingBag className="w-4 h-4" />
+                          Order Your QR Safety Tag — ₹299
+                        </Link>
+                        <Link
+                          to={dashboardPath}
+                          className="min-h-[48px] inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-xl transition-colors whitespace-nowrap"
+                        >
+                          <ArrowRight className="w-4 h-4" />
+                          Back to My Dashboard
+                        </Link>
+                      </>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={onSignIn}
-                        disabled={signingIn}
-                        className="inline-flex items-center gap-2 px-5 py-3.5 text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap"
-                      >
-                        <LogIn className="w-4 h-4" />
-                        {signingIn ? 'Opening Google…' : 'Owner & Admin Login'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={onCreateAccount}
+                          disabled={signingIn}
+                          className="min-h-[48px] inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap"
+                        >
+                          <UserPlus className="w-4 h-4" />
+                          Create Free Account & Buy Tag
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onLogin}
+                          disabled={signingIn}
+                          className="min-h-[48px] inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-slate-900 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap"
+                        >
+                          <LogIn className="w-4 h-4" />
+                          {signingIn ? 'Opening Google…' : 'Login to My Account'}
+                        </button>
+                      </>
                     )}
                   </div>
 
                   {authError && (
-                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
                       {authError}
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500 pt-1">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600 pt-1">
                     <span>No app required to scan</span>
                     <span aria-hidden="true">·</span>
                     <span>6-digit OTP blocks pranksters</span>
@@ -833,13 +909,13 @@ export function PublicLandingPage({ isSignedIn = false, signingIn, authError, on
                 <div className="flex flex-wrap items-center gap-4 pt-2">
                   <button
                     type="button"
-                    onClick={onSignIn}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+                    onClick={onLogin}
+                    className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
                   >
-                    Explore B2B & Admin Console
+                    Login to B2B Partner Portal
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
-                  <span className="text-xs text-slate-500">
+                  <span className="text-xs text-slate-600">
                     Includes CSV alias export & activation nudges
                   </span>
                 </div>
@@ -933,8 +1009,8 @@ export function PublicLandingPage({ isSignedIn = false, signingIn, authError, on
                           ₹{pack.priceInr}
                         </span>
                         <span
-                          className={`text-[11px] block ${
-                            isCombo ? 'text-slate-400' : 'text-slate-500'
+                          className={`text-xs block ${
+                            isCombo ? 'text-slate-300' : 'text-slate-600'
                           }`}
                         >
                           per year
@@ -942,20 +1018,20 @@ export function PublicLandingPage({ isSignedIn = false, signingIn, authError, on
                       </div>
                     </div>
                     <p
-                      className={`text-xs ${isCombo ? 'text-teal-300 font-medium' : 'text-slate-500'}`}
+                      className={`text-xs ${isCombo ? 'text-teal-300 font-medium' : 'text-slate-600'}`}
                     >
                       {pack.summary}
                     </p>
                     <ul
                       className={`space-y-2 text-xs pt-2 ${
-                        isCombo ? 'text-slate-300' : 'text-slate-600'
+                        isCombo ? 'text-slate-200' : 'text-slate-700'
                       }`}
                     >
                       {pack.highlights.map((h) => (
                         <li key={h} className="flex items-start gap-2">
                           <CheckCircle2
-                            className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
-                              isCombo ? 'text-teal-400' : 'text-teal-700'
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${
+                              isCombo ? 'text-teal-300' : 'text-teal-700'
                             }`}
                           />
                           <span>{h}</span>
@@ -966,14 +1042,14 @@ export function PublicLandingPage({ isSignedIn = false, signingIn, authError, on
 
                   <Link
                     to={`/buy?pack=${pack.id}`}
-                    className={`w-full h-11 inline-flex items-center justify-center gap-2 text-xs font-semibold rounded-xl transition-colors ${
+                    className={`w-full min-h-[46px] inline-flex items-center justify-center gap-2 text-sm font-semibold rounded-xl transition-colors ${
                       isCombo
                         ? 'bg-teal-400 hover:bg-teal-300 text-slate-950'
                         : 'bg-teal-700 hover:bg-teal-800 text-white'
                     }`}
                   >
                     Order {pack.name}
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-4 h-4" />
                   </Link>
                 </div>
               );
@@ -1036,24 +1112,31 @@ export function PublicLandingPage({ isSignedIn = false, signingIn, authError, on
 
       {/* Quiet Footer */}
       <footer className="border-t border-slate-200 bg-slate-50 py-8">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
           <div className="flex items-center gap-3">
             <span className="font-display font-bold text-slate-900">QR Scan</span>
             <span aria-hidden="true">·</span>
             <span>Privacy-First Physical Safety Tag Platform</span>
           </div>
           <div className="flex flex-wrap items-center gap-5">
-            <a href="#the-problem" className="hover:text-slate-900">
+            <a href="#the-problem" className="hover:text-slate-950 font-medium">
               The Problem
             </a>
-            <a href="#how-it-works" className="hover:text-slate-900">
+            <a href="#how-it-works" className="hover:text-slate-950 font-medium">
               How It Works
             </a>
-            <Link to="/buy" className="hover:text-slate-900 font-medium text-teal-800">
+            <Link to="/buy" className="hover:text-teal-950 font-semibold text-teal-800">
               Buy QR Tag
             </Link>
-            <button type="button" onClick={onSignIn} className="hover:text-slate-900">
-              Owner Sign In
+            <button type="button" onClick={onLogin} className="hover:text-slate-950 font-semibold">
+              Login
+            </button>
+            <button
+              type="button"
+              onClick={onCreateAccount}
+              className="hover:text-teal-950 font-semibold text-teal-800"
+            >
+              Create Free Account
             </button>
           </div>
         </div>

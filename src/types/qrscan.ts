@@ -59,8 +59,19 @@ export interface Organisation {
   city: string;
   contactName: string;
   adminUid: string;
+  adminEmail?: string;
   planTier: PlanTier;
   createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface RoleAssignment {
+  emailKey: string;
+  email: string;
+  accountRole: 'owner' | 'org_admin';
+  orgId: string;
+  assignedByUid: string;
+  note: string;
   updatedAt: Timestamp | null;
 }
 

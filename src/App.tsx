@@ -35,21 +35,27 @@ import {
   Receipt,
   ArrowLeft,
   Globe,
+  UserCog,
 } from 'lucide-react';
 import { auth, db, googleAuthProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
   backfillTagCodeIndexes,
+  DEFAULT_B2B_SCHOOL_EMAIL,
+  ensureDefaultRoleBindings,
   ensureUserProfile,
   fetchAbuseReports,
   fetchAlertSessions,
   fetchAllAdminTags,
+  fetchAllUsers,
   fetchBlockRules,
   fetchOrders,
   fetchOrganisations,
+  fetchOrgPublicTags,
   fetchOrgRoster,
   fetchOwnerGuardians,
   fetchOwnerTags,
   fetchPublicTagByToken,
+  fetchRoleAssignments,
   fetchSimulatedComms,
   fetchTagBatches,
   getOrCreateFinderFingerprint,
@@ -69,6 +75,7 @@ import type {
   PendingPublicPurchase,
   PrivateTag,
   PublicTag,
+  RoleAssignment,
   SimulatedComm,
   TagBatch,
   TagOrder,
@@ -102,6 +109,7 @@ function getBreadcrumbMeta(pathname: string): BreadcrumbMeta {
     '/b2b/overview': { group: 'B2B Societies & Schools', page: 'Partner Overview' },
     '/b2b/roster': { group: 'B2B Societies & Schools', page: 'Rollout Roster' },
     '/b2b/batches': { group: 'B2B Societies & Schools', page: 'Assigned Batches' },
+    '/admin/users': { group: 'Super Admin', page: 'User & Role Access' },
     '/admin/batches': { group: 'Super Admin', page: 'QR Batch Generator' },
     '/admin/organisations': { group: 'Super Admin', page: 'B2B Partners' },
     '/admin/abuse-queue': { group: 'Super Admin', page: 'Abuse Moderation' },
@@ -109,11 +117,12 @@ function getBreadcrumbMeta(pathname: string): BreadcrumbMeta {
     '/admin/orders': { group: 'Super Admin', page: 'Orders & Payments' },
     '/finder-studio': { group: 'Tools', page: 'Mobile Finder Studio' },
   };
-  return map[pathname] || { group: 'Owner Dashboard', page: 'Family Tags' };
+  return map[pathname] || { group: 'QR Scan', page: 'Dashboard' };
 }
 
 function PublicScanRoute({
   uid,
+  dashboardPath,
   finderFingerprint,
   localSimEvents,
   persistedComms,
@@ -127,6 +136,7 @@ function PublicScanRoute({
   onCopyOtp,
 }: {
   uid: string | null;
+  dashboardPath: string;
   finderFingerprint: string;
   localSimEvents: LocalSimEvent[];
   persistedComms: SimulatedComm[];
@@ -167,18 +177,18 @@ function PublicScanRoute({
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-between py-6 px-4">
       <div className="w-full max-w-md space-y-4">
-        <div className="flex items-center justify-between text-xs">
+        <div className="flex items-center justify-between text-xs gap-2">
           <button
             type="button"
-            onClick={() => navigate(uid ? '/owner/family-tags' : '/')}
-            className="text-slate-600 hover:text-slate-900 font-medium"
+            onClick={() => navigate(uid ? dashboardPath : '/')}
+            className="min-h-[40px] px-2 text-slate-700 hover:text-slate-950 font-semibold"
           >
             ← {uid ? 'Open Dashboard' : 'QR Scan Home'}
           </button>
           <button
             type="button"
             onClick={() => setSimDrawerOpen(true)}
-            className="inline-flex items-center gap-1.5 font-medium text-teal-800 hover:text-teal-900"
+            className="min-h-[40px] px-2 inline-flex items-center gap-1.5 font-semibold text-teal-800 hover:text-teal-950"
           >
             <Radio className="w-3.5 h-3.5" />
             Comms Simulator ({localSimEvents.length})
@@ -249,6 +259,8 @@ export default function App() {
   const [abuseReports, setAbuseReports] = useState<AbuseReport[]>([]);
   const [blockRules, setBlockRules] = useState<BlockRule[]>([]);
   const [orders, setOrders] = useState<TagOrder[]>([]);
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [roleAssignments, setRoleAssignments] = useState<RoleAssignment[]>([]);
 
   // Mobile Finder Studio & Interactive Simulator state
   const [finderSelectedToken, setFinderSelectedToken] = useState<string>('');
@@ -260,6 +272,7 @@ export default function App() {
   const [copiedOtp, setCopiedOtp] = useState('');
   const [toast, setToast] = useState<string>('');
   const fulfillingPendingRef = useRef(false);
+  const postAuthIntentRef = useRef<'login' | 'signup' | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -280,7 +293,24 @@ export default function App() {
     }
   }, [location.search, navigate]);
 
+  // Strict RBAC flags:
+  // - Super Admin: ONLY mahishika.digital@gmail.com
+  // - B2B Admin: pintu.collegedunia@gmail.com (default school) or any user assigned org_admin by Super Admin
+  // - Owner Only: designerpin2@gmail.com and all other public signups
   const isAdmin = useMemo(() => isSuperAdminEmail(user?.email), [user?.email]);
+  const isB2bAdmin = useMemo(() => {
+    if (!user || isAdmin) return false;
+    if (profile?.accountRole === 'org_admin') return true;
+    const normalizedEmail = (user.email || '').trim().toLowerCase();
+    return normalizedEmail === DEFAULT_B2B_SCHOOL_EMAIL && profile?.accountRole !== 'owner';
+  }, [user, isAdmin, profile?.accountRole]);
+  const isOwnerOnly = Boolean(user) && !isAdmin && !isB2bAdmin;
+
+  const defaultDashboardPath = isAdmin
+    ? '/admin/users'
+    : isB2bAdmin
+      ? '/b2b/overview'
+      : '/owner/family-tags';
 
   // Auth subscription
   useEffect(() => {
@@ -294,80 +324,179 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Load workspace datasets once authenticated
+  // Load workspace datasets strictly scoped to the authenticated user's authoritative role
   const refreshWorkspace = useCallback(async () => {
     if (!user) return;
     setDataLoading(true);
     try {
       const userProf = await ensureUserProfile(user);
       setProfile(userProf);
-      await seedStarterWorkspaceIfEmpty(user);
 
       const adminMode = isSuperAdminEmail(user.email);
-      const [
-        ownerTagRes,
-        gList,
-        alertList,
-        commList,
-        orgList,
-        repList,
-        blockList,
-        orderList,
-      ] = await Promise.all([
-        fetchOwnerTags(user.uid),
-        fetchOwnerGuardians(user.uid),
-        fetchAlertSessions(user.uid, adminMode),
-        fetchSimulatedComms(user.uid, adminMode),
-        fetchOrganisations(user.uid, adminMode),
-        fetchAbuseReports(user.uid, adminMode),
-        fetchBlockRules(user.uid, adminMode),
-        fetchOrders(user.uid, adminMode),
-      ]);
-
-      setOwnerPublicTags(ownerTagRes.publicTags);
-      setOwnerPrivateMap(ownerTagRes.privateMap);
-      setGuardians(gList);
-      setAlerts(alertList);
-      setPersistedComms(commList);
-      setOrganisations(orgList);
-      setAbuseReports(repList);
-      setBlockRules(blockList);
-      setOrders(orderList);
+      const b2bMode = !adminMode && userProf.accountRole === 'org_admin';
 
       if (adminMode) {
-        const [allTagRes, batchList, rosterList] = await Promise.all([
+        await seedStarterWorkspaceIfEmpty(user);
+        await ensureDefaultRoleBindings(user.uid);
+
+        const [
+          ownerTagRes,
+          gList,
+          alertList,
+          commList,
+          orgList,
+          repList,
+          blockList,
+          orderList,
+          allTagRes,
+          batchList,
+          rosterList,
+          usersList,
+          assignmentsList,
+        ] = await Promise.all([
+          fetchOwnerTags(user.uid),
+          fetchOwnerGuardians(user.uid),
+          fetchAlertSessions(user.uid, true),
+          fetchSimulatedComms(user.uid, true),
+          fetchOrganisations(user.uid, true, user.email, userProf.orgId),
+          fetchAbuseReports(user.uid, true),
+          fetchBlockRules(user.uid, true),
+          fetchOrders(user.uid, true),
           fetchAllAdminTags(),
           fetchTagBatches('', true),
           fetchOrgRoster('', true),
+          fetchAllUsers(),
+          fetchRoleAssignments(),
         ]);
+
+        setOwnerPublicTags(ownerTagRes.publicTags);
+        setOwnerPrivateMap(ownerTagRes.privateMap);
+        setGuardians(gList);
+        setAlerts(alertList);
+        setPersistedComms(commList);
+        setOrganisations(orgList);
+        setAbuseReports(repList);
+        setBlockRules(blockList);
+        setOrders(orderList);
         setAllPublicTags(allTagRes.publicTags);
         setAllPrivateMap(allTagRes.privateMap);
         setBatches(batchList);
         setOrgRoster(rosterList);
+        setAllUsers(usersList);
+        setRoleAssignments(assignmentsList);
         void backfillTagCodeIndexes(allTagRes.publicTags);
-        if (!finderSelectedToken && allTagRes.publicTags[0]) {
-          setFinderSelectedToken(allTagRes.publicTags[0].publicToken);
+        if (allTagRes.publicTags[0]) {
+          const firstToken = allTagRes.publicTags[0].publicToken;
+          setFinderSelectedToken((prev) => prev || firstToken);
+        }
+      } else if (b2bMode) {
+        const orgList = await fetchOrganisations(user.uid, false, user.email, userProf.orgId);
+        setOrganisations(orgList);
+        setOwnerPublicTags([]);
+        setOwnerPrivateMap({});
+        setGuardians([]);
+        setAlerts([]);
+        setPersistedComms([]);
+        setAbuseReports([]);
+        setBlockRules([]);
+        setOrders([]);
+        setAllUsers([]);
+        setRoleAssignments([]);
+
+        if (orgList.length > 0) {
+          const perOrg = await Promise.all(
+            orgList.map((o) =>
+              Promise.all([
+                fetchTagBatches(o.orgId, false),
+                fetchOrgRoster(o.orgId, false),
+                fetchOrgPublicTags(o.orgId),
+              ]),
+            ),
+          );
+          const mergedBatches = perOrg.flatMap(([b]) => b);
+          const mergedRoster = perOrg.flatMap(([, r]) => r);
+          const mergedOrgTags = perOrg.flatMap(([, , t]) => t);
+          setBatches(mergedBatches);
+          setOrgRoster(mergedRoster);
+          setAllPublicTags(mergedOrgTags);
+          setAllPrivateMap({});
+          if (mergedOrgTags[0]) {
+            const firstToken = mergedOrgTags[0].publicToken;
+            setFinderSelectedToken((prev) => prev || firstToken);
+          }
+        } else {
+          setBatches([]);
+          setOrgRoster([]);
+          setAllPublicTags([]);
+          setAllPrivateMap({});
         }
       } else {
+        const [ownerTagRes, gList, alertList, commList, repList, blockList, orderList] =
+          await Promise.all([
+            fetchOwnerTags(user.uid),
+            fetchOwnerGuardians(user.uid),
+            fetchAlertSessions(user.uid, false),
+            fetchSimulatedComms(user.uid, false),
+            fetchAbuseReports(user.uid, false),
+            fetchBlockRules(user.uid, false),
+            fetchOrders(user.uid, false),
+          ]);
+
+        setOwnerPublicTags(ownerTagRes.publicTags);
+        setOwnerPrivateMap(ownerTagRes.privateMap);
+        setGuardians(gList);
+        setAlerts(alertList);
+        setPersistedComms(commList);
+        setAbuseReports(repList);
+        setBlockRules(blockList);
+        setOrders(orderList);
+        setOrganisations([]);
+        setBatches([]);
+        setOrgRoster([]);
+        setAllUsers([]);
+        setRoleAssignments([]);
         setAllPublicTags(ownerTagRes.publicTags);
         setAllPrivateMap(ownerTagRes.privateMap);
         void backfillTagCodeIndexes(ownerTagRes.publicTags);
-        if (orgList[0]) {
-          const [batchList, rosterList] = await Promise.all([
-            fetchTagBatches(orgList[0].orgId, false),
-            fetchOrgRoster(orgList[0].orgId, false),
-          ]);
-          setBatches(batchList);
-          setOrgRoster(rosterList);
+        if (ownerTagRes.publicTags[0]) {
+          const firstToken = ownerTagRes.publicTags[0].publicToken;
+          setFinderSelectedToken((prev) => prev || firstToken);
         }
-        if (!finderSelectedToken && ownerTagRes.publicTags[0]) {
-          setFinderSelectedToken(ownerTagRes.publicTags[0].publicToken);
+      }
+
+      // Post-authentication routing for explicit "Login" vs "Create Free Account" actions
+      const intent = postAuthIntentRef.current;
+      let hasPendingOrder = false;
+      try {
+        hasPendingOrder = Boolean(sessionStorage.getItem(PENDING_PURCHASE_STORAGE_KEY));
+      } catch {
+        hasPendingOrder = false;
+      }
+
+      if (intent && !hasPendingOrder) {
+        postAuthIntentRef.current = null;
+        if (intent === 'signup') {
+          if (adminMode) {
+            navigate('/admin/users', { replace: true });
+          } else if (b2bMode) {
+            navigate('/b2b/overview', { replace: true });
+          } else {
+            navigate('/owner/buy-tag', { replace: true });
+            notify('Free account ready! Choose a QR tag pack below to activate your first tag.');
+          }
+        } else {
+          const targetPath = adminMode
+            ? '/admin/users'
+            : b2bMode
+              ? '/b2b/overview'
+              : '/owner/family-tags';
+          navigate(targetPath, { replace: true });
         }
       }
     } finally {
       setDataLoading(false);
     }
-  }, [user, finderSelectedToken]);
+  }, [user, navigate, notify]);
 
   useEffect(() => {
     if (authReady && user) {
@@ -424,9 +553,9 @@ export default function App() {
     })();
   }, [authReady, user, refreshWorkspace, navigate, notify]);
 
-  // Live Firestore listener for alertSessions
+  // Live Firestore listener for alertSessions (Owners & Super Admin only)
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !profile || isB2bAdmin) return;
     const q = isAdmin
       ? query(collection(db, 'alertSessions'), limit(50))
       : query(collection(db, 'alertSessions'), where('ownerId', '==', user.uid), limit(50));
@@ -443,11 +572,11 @@ export default function App() {
       },
     );
     return unsub;
-  }, [authReady, user, isAdmin]);
+  }, [authReady, user, profile, isAdmin, isB2bAdmin]);
 
-  // Live listener for persisted simulatedComms
+  // Live listener for persisted simulatedComms (Owners & Super Admin only)
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !profile || isB2bAdmin) return;
     const q = isAdmin
       ? query(collection(db, 'simulatedComms'), limit(40))
       : query(collection(db, 'simulatedComms'), where('ownerId', '==', user.uid), limit(40));
@@ -464,14 +593,16 @@ export default function App() {
       },
     );
     return unsub;
-  }, [authReady, user, isAdmin]);
+  }, [authReady, user, profile, isAdmin, isB2bAdmin]);
 
-  const handleSignIn = async () => {
+  const runGoogleAuth = async (intent: 'login' | 'signup' | null) => {
     setAuthError('');
     setSigningIn(true);
+    postAuthIntentRef.current = intent;
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
+      postAuthIntentRef.current = null;
       const code = (err as { code?: string })?.code || '';
       const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
       if (code === 'auth/unauthorized-domain') {
@@ -494,21 +625,38 @@ export default function App() {
     }
   };
 
+  const handleLogin = () => runGoogleAuth('login');
+  const handleCreateAccount = () => runGoogleAuth('signup');
+
   const handleSignInWithPendingPurchase = async (pending: PendingPublicPurchase) => {
     try {
       sessionStorage.setItem(PENDING_PURCHASE_STORAGE_KEY, JSON.stringify(pending));
     } catch {
       // ignore storage quota errors
     }
-    await handleSignIn();
+    await runGoogleAuth(null);
   };
 
   const handleSignOut = async () => {
+    postAuthIntentRef.current = null;
     await signOut(auth);
+    setProfile(null);
     setOwnerPublicTags([]);
+    setOwnerPrivateMap({});
     setAllPublicTags([]);
+    setAllPrivateMap({});
+    setGuardians([]);
     setAlerts([]);
+    setPersistedComms([]);
+    setOrganisations([]);
+    setBatches([]);
+    setOrgRoster([]);
+    setAbuseReports([]);
+    setBlockRules([]);
     setOrders([]);
+    setAllUsers([]);
+    setRoleAssignments([]);
+    setFinderSelectedToken('');
     navigate('/', { replace: true });
   };
 
@@ -547,13 +695,14 @@ export default function App() {
           element={
             <PublicScanRoute
               uid={user?.uid ?? null}
+              dashboardPath={defaultDashboardPath}
               finderFingerprint={finderFingerprint}
               localSimEvents={localSimEvents}
               persistedComms={persistedComms}
               simDrawerOpen={simDrawerOpen}
               setSimDrawerOpen={setSimDrawerOpen}
               onEmitSimEvent={handleEmitSimEvent}
-              onRequireSignIn={handleSignIn}
+              onRequireSignIn={handleLogin}
               onChangeFingerprint={handleChangeFingerprint}
               onRefreshWorkspace={refreshWorkspace}
               copiedOtp={copiedOtp}
@@ -575,41 +724,52 @@ export default function App() {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col">
         <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
             <Link
-              to={user ? '/owner/family-tags' : '/'}
+              to={user ? defaultDashboardPath : '/'}
               className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
             >
               <ShieldCheck className="w-5 h-5 text-teal-700" />
               QR Scan
             </Link>
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2 sm:gap-3">
               <Link
-                to={user ? '/owner/family-tags' : '/'}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                to={user ? defaultDashboardPath : '/'}
+                className="min-h-[40px] px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-slate-950 whitespace-nowrap"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                {user ? 'Back to Dashboard' : 'Back to Home'}
+                <span className="hidden sm:inline">{user ? 'Back to Dashboard' : 'Back to Home'}</span>
+                <span className="sm:hidden">Back</span>
               </Link>
               {!user && (
-                <button
-                  type="button"
-                  onClick={handleSignIn}
-                  disabled={signingIn}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  {signingIn ? 'Signing In…' : 'Sign In'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleLogin}
+                    disabled={signingIn}
+                    className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-slate-900 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Login
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCreateAccount}
+                    disabled={signingIn}
+                    className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    {signingIn ? 'Signing In…' : 'Create Free Account'}
+                  </button>
+                </>
               )}
             </div>
           </div>
         </header>
 
-        <StickyScannerBar />
+        <StickyScannerBar variant="compact" />
 
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-10 space-y-6">
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
           {authError && (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-800">
               {authError}
             </div>
           )}
@@ -632,7 +792,7 @@ export default function App() {
         </main>
 
         <footer className="border-t border-slate-200 bg-white py-5">
-          <div className="max-w-6xl mx-auto px-6 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
             <span>QR Scan · Physical Safety Tag Platform</span>
             <span>Instant digital QR + physical waterproof sticker included</span>
           </div>
@@ -648,9 +808,11 @@ export default function App() {
     return (
       <PublicLandingPage
         isSignedIn={Boolean(user)}
+        dashboardPath={defaultDashboardPath}
         signingIn={signingIn}
         authError={authError}
-        onSignIn={handleSignIn}
+        onLogin={handleLogin}
+        onCreateAccount={handleCreateAccount}
       />
     );
   }
@@ -661,7 +823,7 @@ export default function App() {
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm text-slate-500">Loading QR Scan…</div>
+        <div className="text-sm font-medium text-slate-600">Loading QR Scan…</div>
       </div>
     );
   }
@@ -670,9 +832,11 @@ export default function App() {
     return (
       <PublicLandingPage
         isSignedIn={false}
+        dashboardPath="/"
         signingIn={signingIn}
         authError={authError}
-        onSignIn={handleSignIn}
+        onLogin={handleLogin}
+        onCreateAccount={handleCreateAccount}
       />
     );
   }
@@ -688,7 +852,7 @@ export default function App() {
     (r) => r.status === 'open' || r.status === 'investigating',
   ).length;
 
-  const navGroups: {
+  type NavGroup = {
     heading: string;
     items: {
       to: string;
@@ -697,61 +861,78 @@ export default function App() {
       count?: number;
       alertCount?: boolean;
     }[];
-  }[] = [
-    {
-      heading: 'Owner Dashboard',
-      items: [
-        { to: '/owner/family-tags', label: 'Family Tags', icon: Tags },
-        {
-          to: '/owner/alert-history',
-          label: 'Alert History',
-          icon: Bell,
-          count: openAlertsCount || undefined,
-          alertCount: true,
-        },
-        { to: '/owner/guardians', label: 'Guardians', icon: Users },
-        { to: '/owner/blocked-devices', label: 'Blocked Devices', icon: Ban },
-        { to: '/owner/buy-tag', label: 'Buy New Tag', icon: ShoppingBag },
-        {
-          to: '/owner/activate',
-          label: 'Activate Tag',
-          icon: QrCode,
-          count: unactivatedOwnedCount || undefined,
-        },
-      ],
-    },
-    {
-      heading: 'B2B Societies & Schools',
-      items: [
-        { to: '/b2b/overview', label: 'Partner Overview', icon: LayoutGrid },
-        { to: '/b2b/roster', label: 'Rollout Roster', icon: ClipboardList },
-        { to: '/b2b/batches', label: 'Assigned Batches', icon: Layers },
-      ],
-    },
-    {
-      heading: 'Super Admin',
-      items: [
-        { to: '/admin/batches', label: 'QR Batch Generator', icon: QrCode },
-        { to: '/admin/organisations', label: 'B2B Partners', icon: Building2 },
-        {
-          to: '/admin/abuse-queue',
-          label: 'Abuse Moderation',
-          icon: ShieldAlert,
-          count: isAdmin && openAbuseCount > 0 ? openAbuseCount : undefined,
-          alertCount: true,
-        },
-        { to: '/admin/tag-lookup', label: 'Support Tag Lookup', icon: Search },
-        { to: '/admin/orders', label: 'Orders & Payments', icon: Receipt },
-      ],
-    },
-    {
-      heading: 'Tools',
-      items: [
-        { to: '/finder-studio', label: 'Mobile Finder Studio', icon: Smartphone },
-        { to: '/public', label: 'Public Homepage', icon: Globe },
-      ],
-    },
-  ];
+  };
+
+  const ownerNavGroup: NavGroup = {
+    heading: 'Owner Dashboard',
+    items: [
+      { to: '/owner/family-tags', label: 'Family Tags', icon: Tags },
+      {
+        to: '/owner/alert-history',
+        label: 'Alert History',
+        icon: Bell,
+        count: openAlertsCount || undefined,
+        alertCount: true,
+      },
+      { to: '/owner/guardians', label: 'Guardians', icon: Users },
+      { to: '/owner/blocked-devices', label: 'Blocked Devices', icon: Ban },
+      { to: '/owner/buy-tag', label: 'Buy New Tag', icon: ShoppingBag },
+      {
+        to: '/owner/activate',
+        label: 'Activate Tag',
+        icon: QrCode,
+        count: unactivatedOwnedCount || undefined,
+      },
+    ],
+  };
+
+  const b2bNavGroup: NavGroup = {
+    heading: 'B2B Societies & Schools',
+    items: [
+      { to: '/b2b/overview', label: 'Partner Overview', icon: LayoutGrid },
+      { to: '/b2b/roster', label: 'Rollout Roster', icon: ClipboardList },
+      { to: '/b2b/batches', label: 'Assigned Batches', icon: Layers },
+    ],
+  };
+
+  const superAdminNavGroup: NavGroup = {
+    heading: 'Super Admin',
+    items: [
+      { to: '/admin/users', label: 'User & Role Access', icon: UserCog },
+      { to: '/admin/batches', label: 'QR Batch Generator', icon: QrCode },
+      { to: '/admin/organisations', label: 'B2B Partners', icon: Building2 },
+      {
+        to: '/admin/abuse-queue',
+        label: 'Abuse Moderation',
+        icon: ShieldAlert,
+        count: openAbuseCount > 0 ? openAbuseCount : undefined,
+        alertCount: true,
+      },
+      { to: '/admin/tag-lookup', label: 'Support Tag Lookup', icon: Search },
+      { to: '/admin/orders', label: 'Orders & Payments', icon: Receipt },
+    ],
+  };
+
+  const toolsNavGroup: NavGroup = {
+    heading: 'Tools',
+    items: [
+      { to: '/finder-studio', label: 'Mobile Finder Studio', icon: Smartphone },
+      { to: '/public', label: 'Public Homepage', icon: Globe },
+    ],
+  };
+
+  // Strictly isolate visible navigation sections by user role
+  const navGroups: NavGroup[] = isAdmin
+    ? [superAdminNavGroup, b2bNavGroup, ownerNavGroup, toolsNavGroup]
+    : isB2bAdmin
+      ? [b2bNavGroup, toolsNavGroup]
+      : [ownerNavGroup, toolsNavGroup];
+
+  const roleLabel = isAdmin
+    ? 'Super Admin'
+    : isB2bAdmin
+      ? 'B2B School / Society Admin'
+      : 'Owner Account';
 
   const breadcrumb = getBreadcrumbMeta(location.pathname);
 
@@ -759,7 +940,7 @@ export default function App() {
     <div className="space-y-5">
       {navGroups.map((group) => (
         <div key={group.heading} className="space-y-1">
-          <div className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <div className="px-3 text-[11px] font-bold uppercase tracking-wider text-slate-600">
             {group.heading}
           </div>
           <div className="space-y-0.5">
@@ -771,10 +952,10 @@ export default function App() {
                   to={item.to}
                   onClick={onItemClick}
                   className={({ isActive }) =>
-                    `w-full px-3 py-2 rounded-lg flex items-center justify-between gap-2 text-xs transition-colors ${
+                    `w-full min-h-[42px] px-3 py-2 rounded-lg flex items-center justify-between gap-2 text-[13px] transition-colors ${
                       isActive
-                        ? 'bg-teal-50 text-teal-950 font-semibold'
-                        : 'text-slate-700 hover:bg-slate-100 font-medium'
+                        ? 'bg-teal-50 text-teal-950 font-semibold border border-teal-200/80'
+                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950 font-medium border border-transparent'
                     }`
                   }
                 >
@@ -782,14 +963,14 @@ export default function App() {
                     <>
                       <span className="flex items-center gap-2.5 min-w-0">
                         <Icon
-                          className={`w-4 h-4 shrink-0 ${isActive ? 'text-teal-700' : 'text-slate-400'}`}
+                          className={`w-4 h-4 shrink-0 ${isActive ? 'text-teal-800' : 'text-slate-500'}`}
                         />
                         <span className="truncate">{item.label}</span>
                       </span>
                       {item.count !== undefined && (
                         <span
-                          className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
-                            item.alertCount ? 'text-red-700' : 'text-teal-700'
+                          className={`font-mono text-[11px] font-bold tabular-nums shrink-0 ${
+                            item.alertCount ? 'text-red-700' : 'text-teal-800'
                           }`}
                         >
                           {item.count}
@@ -917,7 +1098,7 @@ export default function App() {
               finderFingerprint={finderFingerprint}
               onEmitSimEvent={handleEmitSimEvent}
               onOpenSimDrawer={() => setSimDrawerOpen(true)}
-              onRequireSignIn={handleSignIn}
+              onRequireSignIn={handleLogin}
               onVerifiedFingerprintChange={handleChangeFingerprint}
               onTagActivated={async (tok) => {
                 await refreshWorkspace();
@@ -959,6 +1140,8 @@ export default function App() {
   const adminProps = {
     adminUid: user.uid,
     isAdmin,
+    users: allUsers,
+    roleAssignments,
     organisations,
     batches,
     allPublicTags,
@@ -978,7 +1161,7 @@ export default function App() {
         <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-2.5">
           <ShieldCheck className="w-5 h-5 text-teal-700 shrink-0" />
           <Link
-            to="/owner/family-tags"
+            to={defaultDashboardPath}
             className="font-display text-base font-bold text-slate-900 whitespace-nowrap"
           >
             QR Scan
@@ -990,17 +1173,17 @@ export default function App() {
         <div className="p-4 border-t border-slate-200 space-y-3">
           <div className="min-w-0">
             <div className="text-xs font-semibold text-slate-900 truncate">
-              {profile?.displayName || user.displayName || 'Family Account'}
+              {profile?.displayName || user.displayName || 'Account'}
             </div>
-            <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
-            <div className="text-[11px] font-mono text-teal-700 mt-0.5">
-              {isAdmin ? 'Super Admin + Owner' : 'Family Owner'}
+            <div className="text-[11px] text-slate-600 truncate">{user.email}</div>
+            <div className="text-[11px] font-mono font-semibold text-teal-800 mt-1">
+              {roleLabel}
             </div>
           </div>
           <button
             type="button"
             onClick={handleSignOut}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+            className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" />
             Sign Out
@@ -1010,9 +1193,9 @@ export default function App() {
 
       {/* Mobile Drawer Sidebar */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex bg-slate-900/40">
-          <div className="w-72 bg-white h-full flex flex-col border-r border-slate-200">
-            <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 lg:hidden flex bg-slate-900/50 backdrop-blur-[1px]">
+          <div className="w-72 max-w-[85vw] bg-white h-full flex flex-col border-r border-slate-200 shadow-2xl">
+            <div className="h-16 px-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-teal-700" />
                 <span className="font-display text-base font-bold text-slate-900">QR Scan</span>
@@ -1020,21 +1203,31 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
-                className="p-2 text-slate-500"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100"
                 aria-label="Close navigation menu"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
             <nav className="flex-1 p-3 overflow-y-auto">
               {renderSidebarLinks(() => setMobileNavOpen(false))}
             </nav>
-            <div className="p-4 border-t border-slate-200">
+            <div className="p-4 border-t border-slate-200 space-y-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 truncate">
+                  {profile?.displayName || user.displayName || 'Account'}
+                </div>
+                <div className="text-[11px] text-slate-600 truncate">{user.email}</div>
+                <div className="text-[11px] font-mono font-semibold text-teal-800 mt-0.5">
+                  {roleLabel}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="w-full py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg"
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg"
               >
+                <LogOut className="w-3.5 h-3.5" />
                 Sign Out
               </button>
             </div>
@@ -1046,36 +1239,37 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Contextual 2-Level Breadcrumb Header */}
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-16 bg-white border-b border-slate-200 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-3 sticky top-0 z-30">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-700"
-              aria-label="Open menu"
+              className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border border-slate-300 text-slate-800 hover:bg-slate-50 shrink-0"
+              aria-label="Open navigation menu"
             >
-              <Menu className="w-4 h-4" />
+              <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-400 hidden sm:inline whitespace-nowrap">
+              <span className="text-slate-600 font-medium hidden sm:inline whitespace-nowrap">
                 {breadcrumb.group}
               </span>
-              <span className="text-slate-300 hidden sm:inline">/</span>
-              <h1 className="font-display font-semibold text-slate-900 truncate">
+              <span className="text-slate-400 hidden sm:inline">/</span>
+              <h1 className="font-display font-bold text-slate-900 truncate">
                 {breadcrumb.page}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setSimDrawerOpen(true)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[40px] inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Radio className="w-3.5 h-3.5 text-teal-700" />
-              Comms Simulator
-              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+              <span className="hidden sm:inline">Comms Simulator</span>
+              <span className="sm:hidden">Comms</span>
+              <span className="font-mono text-[11px] text-slate-600 tabular-nums">
                 ({localSimEvents.length + persistedComms.length})
               </span>
             </button>
@@ -1084,41 +1278,186 @@ export default function App() {
 
         {/* Main Workspace Body */}
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-          {dataLoading && ownerPublicTags.length === 0 && allPublicTags.length === 0 ? (
+          {!profile || (dataLoading && ownerPublicTags.length === 0 && allPublicTags.length === 0 && organisations.length === 0) ? (
             <div className="space-y-4 animate-pulse">
               <div className="h-24 bg-white border border-slate-200 rounded-xl" />
               <div className="h-72 bg-white border border-slate-200 rounded-xl" />
             </div>
           ) : (
             <Routes>
-              {/* Owner Dashboard Routes */}
-              <Route path="/owner/family-tags" element={<OwnerDashboard section="family-tags" {...ownerProps} />} />
-              <Route path="/owner/alert-history" element={<OwnerDashboard section="alert-history" {...ownerProps} />} />
-              <Route path="/owner/guardians" element={<OwnerDashboard section="guardians" {...ownerProps} />} />
-              <Route path="/owner/blocked-devices" element={<OwnerDashboard section="blocked-devices" {...ownerProps} />} />
-              <Route path="/owner/buy-tag" element={<OwnerDashboard section="buy-tag" {...ownerProps} />} />
-              <Route path="/owner/activate" element={<OwnerDashboard section="activate" {...ownerProps} />} />
+              {/* Owner Dashboard Routes — Owners & Super Admin ONLY */}
+              <Route
+                path="/owner/family-tags"
+                element={
+                  isOwnerOnly || isAdmin ? (
+                    <OwnerDashboard section="family-tags" {...ownerProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/owner/alert-history"
+                element={
+                  isOwnerOnly || isAdmin ? (
+                    <OwnerDashboard section="alert-history" {...ownerProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/owner/guardians"
+                element={
+                  isOwnerOnly || isAdmin ? (
+                    <OwnerDashboard section="guardians" {...ownerProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/owner/blocked-devices"
+                element={
+                  isOwnerOnly || isAdmin ? (
+                    <OwnerDashboard section="blocked-devices" {...ownerProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/owner/buy-tag"
+                element={
+                  isOwnerOnly || isAdmin ? (
+                    <OwnerDashboard section="buy-tag" {...ownerProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/owner/activate"
+                element={
+                  isOwnerOnly || isAdmin ? (
+                    <OwnerDashboard section="activate" {...ownerProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
 
-              {/* B2B Societies & Schools Routes */}
-              <Route path="/b2b/overview" element={<B2bConsole section="overview" {...b2bProps} />} />
-              <Route path="/b2b/roster" element={<B2bConsole section="roster" {...b2bProps} />} />
-              <Route path="/b2b/batches" element={<B2bConsole section="batches" {...b2bProps} />} />
+              {/* B2B Societies & Schools Routes — Assigned B2B Admins & Super Admin ONLY */}
+              <Route
+                path="/b2b/overview"
+                element={
+                  isB2bAdmin || isAdmin ? (
+                    <B2bConsole section="overview" {...b2bProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/b2b/roster"
+                element={
+                  isB2bAdmin || isAdmin ? (
+                    <B2bConsole section="roster" {...b2bProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/b2b/batches"
+                element={
+                  isB2bAdmin || isAdmin ? (
+                    <B2bConsole section="batches" {...b2bProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
 
-              {/* Super Admin Routes */}
-              <Route path="/admin/batches" element={<AdminConsole section="batches" {...adminProps} />} />
-              <Route path="/admin/organisations" element={<AdminConsole section="organisations" {...adminProps} />} />
-              <Route path="/admin/abuse-queue" element={<AdminConsole section="abuse-queue" {...adminProps} />} />
-              <Route path="/admin/tag-lookup" element={<AdminConsole section="tag-lookup" {...adminProps} />} />
-              <Route path="/admin/orders" element={<AdminConsole section="orders" {...adminProps} />} />
+              {/* Super Admin Routes — mahishika.digital@gmail.com ONLY */}
+              <Route
+                path="/admin/users"
+                element={
+                  isAdmin ? (
+                    <AdminConsole section="users" {...adminProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/admin/batches"
+                element={
+                  isAdmin ? (
+                    <AdminConsole section="batches" {...adminProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/admin/organisations"
+                element={
+                  isAdmin ? (
+                    <AdminConsole section="organisations" {...adminProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/admin/abuse-queue"
+                element={
+                  isAdmin ? (
+                    <AdminConsole section="abuse-queue" {...adminProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/admin/tag-lookup"
+                element={
+                  isAdmin ? (
+                    <AdminConsole section="tag-lookup" {...adminProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/admin/orders"
+                element={
+                  isAdmin ? (
+                    <AdminConsole section="orders" {...adminProps} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
 
               {/* Mobile Finder QA Studio */}
               <Route path="/finder-studio" element={finderStudioView} />
 
-              {/* Default / Fallback Redirects */}
-              <Route path="/owner" element={<Navigate to="/owner/family-tags" replace />} />
-              <Route path="/b2b" element={<Navigate to="/b2b/overview" replace />} />
-              <Route path="/admin" element={<Navigate to="/admin/batches" replace />} />
-              <Route path="*" element={<Navigate to="/owner/family-tags" replace />} />
+              {/* Default / Fallback Redirects strictly to role's home */}
+              <Route
+                path="/owner"
+                element={<Navigate to={isOwnerOnly || isAdmin ? '/owner/family-tags' : defaultDashboardPath} replace />}
+              />
+              <Route
+                path="/b2b"
+                element={<Navigate to={isB2bAdmin || isAdmin ? '/b2b/overview' : defaultDashboardPath} replace />}
+              />
+              <Route
+                path="/admin"
+                element={<Navigate to={isAdmin ? '/admin/users' : defaultDashboardPath} replace />}
+              />
+              <Route path="*" element={<Navigate to={defaultDashboardPath} replace />} />
             </Routes>
           )}
         </main>

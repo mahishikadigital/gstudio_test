@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import jsQR from 'jsqr';
 import {
@@ -12,12 +12,25 @@ import {
   Loader2,
   Hash,
   KeyRound,
+  ShieldCheck,
 } from 'lucide-react';
 import { resolveTagFromScannerInput } from '../lib/qrscanService';
 
 type ScannerTab = 'camera' | 'token' | 'tag_code';
 
-export function StickyScannerBar() {
+interface Props {
+  variant?: 'hero' | 'compact';
+}
+
+function detectInputMode(raw: string): string {
+  const t = raw.trim();
+  if (!t) return 'Type a Tag Code (QRS-V4821), Public Token, or paste a QR URL';
+  if (/\/t\/|[?&]scan=|^https?:\/\//i.test(t)) return 'Detected: QR Scan Link';
+  if (/^qrs[- ]?[vc]/i.test(t)) return 'Detected: Printed Tag Code';
+  return 'Detected: Public Token';
+}
+
+export function StickyScannerBar({ variant = 'hero' }: Props) {
   const navigate = useNavigate();
   const [queryText, setQueryText] = useState('');
   const [lookingUp, setLookingUp] = useState(false);
@@ -36,6 +49,8 @@ export function StickyScannerBar() {
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const detectedHint = useMemo(() => detectInputMode(queryText), [queryText]);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
@@ -175,7 +190,9 @@ export function StickyScannerBar() {
           inversionAttempts: 'attemptBoth',
         });
         if (!decoded?.data) {
-          setModalError('Could not detect a clear QR code in that image. Try closer framing or enter the Tag Code.');
+          setModalError(
+            'Could not detect a clear QR code in that image. Try closer framing or enter the Tag Code.',
+          );
           return;
         }
         resolveAndNavigate(decoded.data, 'modal');
@@ -196,80 +213,234 @@ export function StickyScannerBar() {
     resolveAndNavigate(modalInput, 'modal');
   };
 
+  const openScannerTab = (tab: ScannerTab) => {
+    setActiveTab(tab);
+    setModalError('');
+    setModalOpen(true);
+  };
+
   return (
     <>
-      {/* Sticky Universal 3-Way Finder Bar pinned cleanly at the top */}
-      <div className="sticky top-16 z-30 bg-slate-950/95 backdrop-blur-md border-b border-slate-800 text-white">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <div className="hidden md:flex items-center gap-2 text-xs text-slate-300 shrink-0 pr-1">
-            <QrCode className="w-4 h-4 text-teal-400 shrink-0" />
-            <span className="font-semibold text-white whitespace-nowrap">Instant Tag Finder</span>
-            <span className="text-slate-500">·</span>
-            <span className="text-slate-400 whitespace-nowrap">QR, Token, or Tag Code</span>
-          </div>
+      {variant === 'hero' ? (
+        /* ================================================================== */
+        /* LARGE 320px–340px SEARCH & 3-WAY SCANNER STAGE RIGHT BELOW MENU    */
+        /* ================================================================== */
+        <section
+          aria-label="Instant QR Safety Tag Search and Scanner"
+          className="relative bg-slate-950 text-white border-b border-slate-800 overflow-hidden"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(20,184,166,0.22),_transparent_62%)]"
+          />
 
-          <form onSubmit={handleBarSubmit} className="flex-1 flex items-center gap-2 min-w-0">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={queryText}
-                onChange={(e) => {
-                  setQueryText(e.target.value);
-                  if (lookupError) setLookupError('');
-                }}
-                placeholder="Type Tag Code (QRS-V4821), Token, or paste QR link…"
-                aria-label="Enter QR link, public token, or tag code"
-                className="w-full h-10 pl-9 pr-3 text-xs sm:text-sm font-mono bg-slate-900 text-white placeholder:text-slate-400 border border-slate-700 rounded-lg focus:outline-none focus:border-teal-400 transition-colors"
-              />
+          <div className="relative max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 min-h-[320px] sm:min-h-[340px] flex flex-col justify-center gap-6">
+            {/* Heading & Explainer */}
+            <div className="max-w-3xl space-y-2">
+              <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-teal-300">
+                <QrCode className="w-4 h-4 shrink-0" />
+                <span>Zero-Login Public Tag Scanner</span>
+                <span aria-hidden="true" className="text-slate-500">
+                  ·
+                </span>
+                <span className="text-slate-200">Scan QR, Token, or Tag Code</span>
+              </div>
+              <h2 className="font-display text-2xl sm:text-3xl lg:text-[34px] font-bold tracking-tight text-white leading-tight">
+                Found a parked vehicle or child safety tag? Search or scan right here.
+              </h2>
             </div>
 
-            <button
-              type="submit"
-              disabled={lookingUp || !queryText.trim()}
-              className="h-10 px-3.5 text-xs font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-            >
-              {lookingUp ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <>
-                  <span>Find Tag</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </>
-              )}
-            </button>
+            {/* Large High-Contrast Search Console Card */}
+            <div className="bg-white rounded-2xl p-2.5 sm:p-3 shadow-xl border-2 border-teal-500/40">
+              <form
+                onSubmit={handleBarSubmit}
+                className="flex flex-col md:flex-row items-stretch gap-2.5 sm:gap-3"
+              >
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-6 h-6 text-teal-800 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={queryText}
+                    onChange={(e) => {
+                      setQueryText(e.target.value);
+                      if (lookupError) setLookupError('');
+                    }}
+                    placeholder="Type QRS-V4821, Token, or QR link..."
+                    aria-label="Enter QR link, public token, or printed tag code"
+                    className="w-full h-16 sm:h-[72px] pl-13 pr-11 text-lg sm:text-2xl font-semibold tracking-wide text-slate-950 placeholder:text-slate-500 placeholder:font-normal bg-slate-50 focus:bg-white border-2 border-slate-300 focus:border-teal-700 rounded-xl focus:outline-none transition-colors"
+                  />
+                  {queryText && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQueryText('');
+                        setLookupError('');
+                      }}
+                      aria-label="Clear search text"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-slate-600 hover:text-slate-950 rounded-lg hover:bg-slate-200"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  )}
+                </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('camera');
-                setModalError('');
-                setModalOpen(true);
-              }}
-              className="h-10 px-3.5 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Camera className="w-3.5 h-3.5 text-teal-400" />
-              <span>Scan QR</span>
-            </button>
-          </form>
-        </div>
+                <div className="grid grid-cols-2 md:flex items-stretch gap-2.5 shrink-0">
+                  <button
+                    type="submit"
+                    disabled={lookingUp || !queryText.trim()}
+                    className="min-h-[56px] sm:h-[72px] px-5 sm:px-8 text-base sm:text-lg font-bold text-white bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 disabled:text-slate-600 rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    {lookingUp ? (
+                      <>
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                        <span>Searching…</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Find Tag</span>
+                        <ArrowRight className="w-5 h-5" />
+                      </>
+                    )}
+                  </button>
 
-        {lookupError && (
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 pb-2.5 flex items-center justify-between gap-3 text-xs text-amber-300">
-            <span className="inline-flex items-center gap-1.5">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              {lookupError}
-            </span>
-            <button
-              type="button"
-              onClick={() => setLookupError('')}
-              className="text-slate-400 hover:text-white text-[11px] underline shrink-0"
-            >
-              Dismiss
-            </button>
+                  <button
+                    type="button"
+                    onClick={() => openScannerTab('camera')}
+                    className="min-h-[56px] sm:h-[72px] px-4 sm:px-6 text-base sm:text-lg font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    <Camera className="w-5 h-5 text-teal-300 shrink-0" />
+                    <span>Scan QR</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Live Typing Status & Error Feedback */}
+              <div className="mt-2.5 px-2 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+                {lookupError ? (
+                  <div className="flex items-center gap-2 text-red-700 font-medium">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{lookupError}</span>
+                  </div>
+                ) : (
+                  <span className="text-slate-700 font-medium">{detectedHint}</span>
+                )}
+                <span className="inline-flex items-center gap-1.5 text-teal-800 font-medium">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  OTP-verified contact · No app needed
+                </span>
+              </div>
+            </div>
+
+            {/* 3 Quick-Tap Way Selectors (Full Touch Targets on Mobile) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={() => openScannerTab('camera')}
+                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left flex items-center justify-between gap-3 transition-colors"
+              >
+                <span className="flex items-center gap-2.5 text-sm font-semibold text-white">
+                  <Camera className="w-4 h-4 text-teal-300 shrink-0" />
+                  1. Scan QR Camera / Photo
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-300 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openScannerTab('token')}
+                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left flex items-center justify-between gap-3 transition-colors"
+              >
+                <span className="flex items-center gap-2.5 text-sm font-semibold text-white">
+                  <KeyRound className="w-4 h-4 text-teal-300 shrink-0" />
+                  2. Lookup Public Token
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-300 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openScannerTab('tag_code')}
+                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left flex items-center justify-between gap-3 transition-colors"
+              >
+                <span className="flex items-center gap-2.5 text-sm font-semibold text-white">
+                  <Hash className="w-4 h-4 text-teal-300 shrink-0" />
+                  3. Enter Tag Code (QRS-V…)
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-300 shrink-0" />
+              </button>
+            </div>
           </div>
-        )}
-      </div>
+        </section>
+      ) : (
+        /* ================================================================== */
+        /* COMPACT STICKY FINDER BAR (FOR /buy CHECKOUT PAGE)                 */
+        /* ================================================================== */
+        <div className="sticky top-16 z-30 bg-slate-950 border-b border-slate-800 text-white">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="hidden md:flex items-center gap-2 text-xs text-slate-200 shrink-0 pr-1">
+              <QrCode className="w-4 h-4 text-teal-300 shrink-0" />
+              <span className="font-semibold text-white whitespace-nowrap">Tag Scanner</span>
+            </div>
+
+            <form onSubmit={handleBarSubmit} className="flex-1 flex items-center gap-2 min-w-0">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={queryText}
+                  onChange={(e) => {
+                    setQueryText(e.target.value);
+                    if (lookupError) setLookupError('');
+                  }}
+                  placeholder="Type Tag Code (QRS-V4821), Token, or QR link…"
+                  aria-label="Enter QR link, public token, or tag code"
+                  className="w-full h-11 pl-10 pr-3 text-sm sm:text-base font-semibold bg-white text-slate-950 placeholder:text-slate-500 placeholder:font-normal border border-slate-300 rounded-lg focus:outline-none focus:border-teal-600 transition-colors"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={lookingUp || !queryText.trim()}
+                className="h-11 px-4 text-xs sm:text-sm font-semibold text-white bg-teal-700 hover:bg-teal-600 disabled:bg-slate-700 disabled:text-slate-300 rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                {lookingUp ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <>
+                    <span>Find Tag</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openScannerTab('camera')}
+                className="h-11 px-4 text-xs sm:text-sm font-semibold text-white bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Camera className="w-4 h-4 text-teal-300" />
+                <span>Scan QR</span>
+              </button>
+            </form>
+          </div>
+
+          {lookupError && (
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 pb-3 flex items-center justify-between gap-3 text-xs text-amber-200">
+              <span className="inline-flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {lookupError}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLookupError('')}
+                className="text-white hover:underline text-xs shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3-Way Scanner Modal: (1) Live QR Camera / Photo, (2) Token, (3) Tag Code */}
       {modalOpen && (
@@ -279,13 +450,13 @@ export function StickyScannerBar() {
           aria-modal="true"
           aria-label="3-Way QR Safety Tag Scanner"
         >
-          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto shadow-2xl">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
               <div>
-                <h2 className="font-display text-base font-bold text-slate-900">
+                <h2 className="font-display text-base sm:text-lg font-bold text-slate-950">
                   Scan or Lookup Any QR Safety Tag
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-600 mt-0.5">
                   Zero login required — choose QR Camera, Public Token, or Printed Tag Code.
                 </p>
               </div>
@@ -296,15 +467,15 @@ export function StickyScannerBar() {
                   setModalOpen(false);
                 }}
                 aria-label="Close scanner"
-                className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-600 hover:text-slate-950 rounded-lg hover:bg-slate-100"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* 3-Way Segmented Tabs */}
             <div className="px-5 pt-4">
-              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl">
                 {(
                   [
                     { id: 'camera', label: '1. QR Code', icon: Camera },
@@ -321,13 +492,13 @@ export function StickyScannerBar() {
                         setActiveTab(tab.id);
                         setModalError('');
                       }}
-                      className={`h-9 px-2 text-xs font-semibold rounded-md inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                      className={`min-h-[44px] px-2 text-xs sm:text-sm font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                         activeTab === tab.id
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-white text-slate-950 shadow-xs border border-slate-200'
+                          : 'text-slate-700 hover:text-slate-950'
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                      <Icon className="w-4 h-4 text-teal-700 shrink-0" />
                       <span>{tab.label}</span>
                     </button>
                   );
@@ -357,22 +528,22 @@ export function StickyScannerBar() {
                     )}
 
                     {!cameraActive && !cameraError && (
-                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300 text-xs">
-                        <Loader2 className="w-6 h-6 animate-spin text-teal-400" />
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-200 text-sm">
+                        <Loader2 className="w-6 h-6 animate-spin text-teal-300" />
                         <span>Starting camera scanner…</span>
                       </div>
                     )}
 
                     {cameraError && (
-                      <div className="absolute inset-0 p-6 flex flex-col items-center justify-center text-center gap-2 text-slate-300 text-xs">
-                        <Camera className="w-7 h-7 text-slate-500" />
+                      <div className="absolute inset-0 p-6 flex flex-col items-center justify-center text-center gap-2 text-slate-200 text-xs sm:text-sm">
+                        <Camera className="w-7 h-7 text-slate-300" />
                         <p className="max-w-xs leading-relaxed">{cameraError}</p>
                       </div>
                     )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <span className="text-xs text-slate-500">
+                    <span className="text-xs sm:text-sm text-slate-700">
                       Have a photo or screenshot of the sticker?
                     </span>
                     <input
@@ -386,9 +557,9 @@ export function StickyScannerBar() {
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap"
+                      className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-300 rounded-xl transition-colors whitespace-nowrap"
                     >
-                      <Upload className="w-3.5 h-3.5" />
+                      <Upload className="w-4 h-4" />
                       Upload / Snap QR Image
                     </button>
                   </div>
@@ -399,7 +570,7 @@ export function StickyScannerBar() {
               {activeTab === 'token' && (
                 <form onSubmit={handleModalSubmit} className="space-y-4">
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-900">
+                    <label className="block text-sm font-semibold text-slate-900">
                       Public Token (printed below the QR code)
                     </label>
                     <input
@@ -408,16 +579,16 @@ export function StickyScannerBar() {
                       value={modalInput}
                       onChange={(e) => setModalInput(e.target.value)}
                       placeholder="e.g., qrX9k2Lm8p"
-                      className="w-full h-11 px-3.5 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                      className="w-full h-14 px-4 text-lg font-mono font-semibold text-slate-950 placeholder:text-slate-500 border-2 border-slate-300 rounded-xl focus:outline-none focus:border-teal-700"
                     />
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-slate-600">
                       Every sticker carries an unguessable 10-character non-sequential token.
                     </p>
                   </div>
                   <button
                     type="submit"
                     disabled={lookingUp}
-                    className="w-full h-11 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-xl inline-flex items-center justify-center gap-2"
+                    className="w-full min-h-[48px] text-sm sm:text-base font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-xl inline-flex items-center justify-center gap-2"
                   >
                     {lookingUp ? 'Looking up token…' : 'Open Zero-Login Contact Page'}
                     <ArrowRight className="w-4 h-4" />
@@ -429,7 +600,7 @@ export function StickyScannerBar() {
               {activeTab === 'tag_code' && (
                 <form onSubmit={handleModalSubmit} className="space-y-4">
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-900">
+                    <label className="block text-sm font-semibold text-slate-900">
                       Printed Tag Code (on the corner of the sticker)
                     </label>
                     <input
@@ -438,16 +609,16 @@ export function StickyScannerBar() {
                       value={modalInput}
                       onChange={(e) => setModalInput(e.target.value.toUpperCase())}
                       placeholder="e.g., QRS-V4821 or QRS-C7314"
-                      className="w-full h-11 px-3.5 text-sm font-mono uppercase border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                      className="w-full h-14 px-4 text-lg font-mono font-semibold uppercase text-slate-950 placeholder:text-slate-500 border-2 border-slate-300 rounded-xl focus:outline-none focus:border-teal-700"
                     />
-                    <p className="text-xs text-slate-500">
-                      Useful if a windshield glare or scratched sticker prevents camera scanning.
+                    <p className="text-xs text-slate-600">
+                      Useful if windshield glare or a scratched sticker prevents camera scanning.
                     </p>
                   </div>
                   <button
                     type="submit"
                     disabled={lookingUp}
-                    className="w-full h-11 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-xl inline-flex items-center justify-center gap-2"
+                    className="w-full min-h-[48px] text-sm sm:text-base font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-xl inline-flex items-center justify-center gap-2"
                   >
                     {lookingUp ? 'Looking up tag code…' : 'Locate Safety Tag'}
                     <ArrowRight className="w-4 h-4" />
@@ -456,7 +627,7 @@ export function StickyScannerBar() {
               )}
 
               {modalError && (
-                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-800 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{modalError}</span>
                 </div>
