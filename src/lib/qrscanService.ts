@@ -199,36 +199,36 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
     let assignedRole: 'owner' | 'org_admin' | null = null;
     let assignedOrgId = '';
 
-    if (!superAdmin && normalizedEmail) {
-      try {
-        const raSnap = await getDocs(
-          query(collection(db, 'roleAssignments'), where('email', '==', normalizedEmail), limit(1)),
-        );
-        if (!raSnap.empty) {
-          const ra = raSnap.docs[0].data() as RoleAssignment;
-          const multiOrgs = Array.isArray(ra.managedOrgIds)
-            ? ra.managedOrgIds.filter(Boolean)
-            : ra.orgId
-              ? [ra.orgId]
-              : [];
-          assignedRole = multiOrgs.length > 0 || ra.accountRole === 'org_admin' ? 'org_admin' : 'owner';
-          assignedOrgId = assignedRole === 'org_admin' ? multiOrgs[0] || ra.orgId || '' : '';
-        }
-      } catch {
-        // Non-fatal if no assignment exists yet
-      }
+    // Run user profile getDoc and roleAssignment lookup in parallel for non-admins
+    const [snap, raSnap] = await Promise.all([
+      getDoc(ref),
+      !superAdmin && normalizedEmail
+        ? getDocs(
+            query(collection(db, 'roleAssignments'), where('email', '==', normalizedEmail), limit(1)),
+          ).catch(() => null)
+        : Promise.resolve(null),
+    ]);
 
-      // Built-in default B2B School account if not explicitly overridden by Super Admin
-      if (assignedRole === null && normalizedEmail === DEFAULT_B2B_SCHOOL_EMAIL) {
-        assignedRole = 'org_admin';
-        assignedOrgId = DEFAULT_B2B_SCHOOL_ORG_ID;
-      }
+    if (raSnap && !raSnap.empty) {
+      const ra = raSnap.docs[0].data() as RoleAssignment;
+      const multiOrgs = Array.isArray(ra.managedOrgIds)
+        ? ra.managedOrgIds.filter(Boolean)
+        : ra.orgId
+          ? [ra.orgId]
+          : [];
+      assignedRole = multiOrgs.length > 0 || ra.accountRole === 'org_admin' ? 'org_admin' : 'owner';
+      assignedOrgId = assignedRole === 'org_admin' ? multiOrgs[0] || ra.orgId || '' : '';
+    }
+
+    // Built-in default B2B School account if not explicitly overridden by Super Admin
+    if (!superAdmin && assignedRole === null && normalizedEmail === DEFAULT_B2B_SCHOOL_EMAIL) {
+      assignedRole = 'org_admin';
+      assignedOrgId = DEFAULT_B2B_SCHOOL_ORG_ID;
     }
 
     const desiredRole = superAdmin ? ('super_admin' as const) : assignedRole || ('owner' as const);
     const desiredOrgId = superAdmin ? 'org_prestige_rwa' : desiredRole === 'org_admin' ? assignedOrgId : '';
 
-    const snap = await getDoc(ref);
     if (snap.exists()) {
       const existing = snap.data() as UserProfile;
       // Keep role in sync with authoritative Super Admin / B2B assignment
@@ -293,35 +293,31 @@ export async function updateUserProfileSettings(
   }
 }
 
+const defaultBindingsDoneSet = new Set<string>();
+const starterSeedCheckedSet = new Set<string>();
+
+function hasLocalFlag(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setLocalFlag(key: string): void {
+  try {
+    window.localStorage.setItem(key, '1');
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export async function ensureDefaultRoleBindings(adminUid: string): Promise<void> {
+  const flagKey = `qrscan_default_bindings_v1_${adminUid}`;
+  if (defaultBindingsDoneSet.has(adminUid) || hasLocalFlag(flagKey)) return;
+
   const ts = serverTimestamp();
   try {
-    // 1. Ensure NPS Indiranagar school has pintu.collegedunia@gmail.com bound as B2B adminEmail & adminEmails
-    const npsRef = doc(db, 'organisations', DEFAULT_B2B_SCHOOL_ORG_ID);
-    const npsSnap = await getDoc(npsRef);
-    if (npsSnap.exists()) {
-      const npsData = npsSnap.data() as Organisation;
-      const existingEmails = Array.isArray(npsData.adminEmails)
-        ? npsData.adminEmails.map((e) => e.trim().toLowerCase()).filter(Boolean)
-        : [];
-      if (!npsData.adminEmail || !existingEmails.includes(DEFAULT_B2B_SCHOOL_EMAIL)) {
-        const merged = Array.from(
-          new Set(
-            [
-              ...existingEmails,
-              (npsData.adminEmail || DEFAULT_B2B_SCHOOL_EMAIL).trim().toLowerCase(),
-            ].filter(Boolean),
-          ),
-        ).slice(0, 25);
-        await updateDoc(npsRef, {
-          adminEmail: npsData.adminEmail || DEFAULT_B2B_SCHOOL_EMAIL,
-          adminEmails: merged,
-          updatedAt: ts,
-        });
-      }
-    }
-
-    // 2. Ensure default role assignment records exist so Super Admin sees & can edit them
     const defaults: {
       email: string;
       accountRole: 'owner' | 'org_admin';
@@ -348,24 +344,60 @@ export async function ensureDefaultRoleBindings(adminUid: string): Promise<void>
       },
     ];
 
-    for (const def of defaults) {
-      const key = emailToKey(def.email);
-      const raRef = doc(db, 'roleAssignments', key);
-      const raSnap = await getDoc(raRef);
-      if (!raSnap.exists()) {
-        await setDoc(raRef, {
-          emailKey: key,
-          email: def.email,
-          accountRole: def.accountRole,
-          orgId: def.orgId,
-          managedOrgIds: def.managedOrgIds,
-          personaOverride: def.personaOverride,
-          assignedByUid: adminUid,
-          note: def.note,
-          updatedAt: ts,
-        });
+    const npsRef = doc(db, 'organisations', DEFAULT_B2B_SCHOOL_ORG_ID);
+    // Run all 3 existence checks in parallel instead of sequentially
+    const [npsSnap, ...raSnaps] = await Promise.all([
+      getDoc(npsRef),
+      ...defaults.map((def) => getDoc(doc(db, 'roleAssignments', emailToKey(def.email)))),
+    ]);
+
+    const writes: Promise<unknown>[] = [];
+    if (npsSnap.exists()) {
+      const npsData = npsSnap.data() as Organisation;
+      const existingEmails = Array.isArray(npsData.adminEmails)
+        ? npsData.adminEmails.map((e) => e.trim().toLowerCase()).filter(Boolean)
+        : [];
+      if (!npsData.adminEmail || !existingEmails.includes(DEFAULT_B2B_SCHOOL_EMAIL)) {
+        const merged = Array.from(
+          new Set(
+            [
+              ...existingEmails,
+              (npsData.adminEmail || DEFAULT_B2B_SCHOOL_EMAIL).trim().toLowerCase(),
+            ].filter(Boolean),
+          ),
+        ).slice(0, 25);
+        writes.push(
+          updateDoc(npsRef, {
+            adminEmail: npsData.adminEmail || DEFAULT_B2B_SCHOOL_EMAIL,
+            adminEmails: merged,
+            updatedAt: ts,
+          }),
+        );
       }
     }
+
+    defaults.forEach((def, idx) => {
+      if (!raSnaps[idx].exists()) {
+        const key = emailToKey(def.email);
+        writes.push(
+          setDoc(doc(db, 'roleAssignments', key), {
+            emailKey: key,
+            email: def.email,
+            accountRole: def.accountRole,
+            orgId: def.orgId,
+            managedOrgIds: def.managedOrgIds,
+            personaOverride: def.personaOverride,
+            assignedByUid: adminUid,
+            note: def.note,
+            updatedAt: ts,
+          }),
+        );
+      }
+    });
+
+    if (writes.length > 0) await Promise.all(writes);
+    defaultBindingsDoneSet.add(adminUid);
+    setLocalFlag(flagKey);
   } catch {
     // Non-blocking best-effort default binding
   }
@@ -377,11 +409,17 @@ export async function seedStarterWorkspaceIfEmpty(user: User): Promise<void> {
   // Seed demo starter tags/organisations strictly once for the Super Admin account
   // so regular Owner / B2B sign-ups start clean with zero tagCode collisions.
   if (!admin) return;
+  const flagKey = `qrscan_seeded_v1_${uid}`;
+  if (starterSeedCheckedSet.has(uid) || hasLocalFlag(flagKey)) return;
   try {
     const existingTags = await getDocs(
       query(collection(db, 'publicTags'), where('ownerId', '==', uid), limit(1)),
     );
-    if (!existingTags.empty) return;
+    if (!existingTags.empty) {
+      starterSeedCheckedSet.add(uid);
+      setLocalFlag(flagKey);
+      return;
+    }
 
     const batch = writeBatch(db);
     const ts = serverTimestamp();
@@ -770,6 +808,8 @@ export async function seedStarterWorkspaceIfEmpty(user: User): Promise<void> {
     }
 
     await batch.commit();
+    starterSeedCheckedSet.add(uid);
+    setLocalFlag(flagKey);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'seedStarterWorkspace');
   }
@@ -851,37 +891,87 @@ export async function resolveTagFromScannerInput(
   return null;
 }
 
+const TAG_CODE_INDEX_CACHE_KEY = 'qrscan_tagcode_indexed_v1';
+let indexedTagCodesCache: Set<string> | null = null;
+
+function getIndexedTagCodesCache(): Set<string> {
+  if (indexedTagCodesCache) return indexedTagCodesCache;
+  try {
+    const raw = window.localStorage.getItem(TAG_CODE_INDEX_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        indexedTagCodesCache = new Set(parsed.filter((s): s is string => typeof s === 'string'));
+        return indexedTagCodesCache;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  indexedTagCodesCache = new Set<string>();
+  return indexedTagCodesCache;
+}
+
+function persistIndexedTagCodesCache(cache: Set<string>): void {
+  try {
+    const trimmed = Array.from(cache).slice(-500);
+    window.localStorage.setItem(TAG_CODE_INDEX_CACHE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export async function backfillTagCodeIndexes(tags: PublicTag[]): Promise<void> {
   if (tags.length === 0) return;
+  const cache = getIndexedTagCodesCache();
+  const candidates = tags
+    .slice(0, 20)
+    .map((tag) => ({ tag, code: normalizeTagCodeInput(tag.tagCode) }))
+    .filter(({ code }) => code.length >= 4 && !cache.has(code));
+
+  if (candidates.length === 0) return;
+
   const ts = serverTimestamp();
   const batch = writeBatch(db);
   let pendingWrites = 0;
 
-  for (const tag of tags.slice(0, 20)) {
-    const code = normalizeTagCodeInput(tag.tagCode);
-    if (code.length < 4) continue;
-    try {
+  // Check only uncached tag codes in parallel
+  const results = await Promise.allSettled(
+    candidates.map(async ({ tag, code }) => {
       const existingSnap = await getDoc(doc(db, 'tagCodes', code));
-      if (!existingSnap.exists()) {
-        batch.set(doc(db, 'tagCodes', code), {
-          tagCode: code,
-          publicToken: tag.publicToken,
-          ownerId: tag.ownerId || '',
-          updatedAt: ts,
-        });
-        pendingWrites++;
-      }
-    } catch {
-      // Skip non-fatal index check errors
+      return { tag, code, exists: existingSnap.exists() };
+    }),
+  );
+
+  const newlyConfirmed: string[] = [];
+  for (const res of results) {
+    if (res.status !== 'fulfilled') continue;
+    const { tag, code, exists } = res.value;
+    if (exists) {
+      newlyConfirmed.push(code);
+    } else {
+      batch.set(doc(db, 'tagCodes', code), {
+        tagCode: code,
+        publicToken: tag.publicToken,
+        ownerId: tag.ownerId || '',
+        updatedAt: ts,
+      });
+      newlyConfirmed.push(code);
+      pendingWrites++;
     }
   }
 
   if (pendingWrites > 0) {
     try {
       await batch.commit();
+      newlyConfirmed.forEach((c) => cache.add(c));
+      persistIndexedTagCodesCache(cache);
     } catch {
       // Non-blocking best-effort backfill
     }
+  } else if (newlyConfirmed.length > 0) {
+    newlyConfirmed.forEach((c) => cache.add(c));
+    persistIndexedTagCodesCache(cache);
   }
 }
 

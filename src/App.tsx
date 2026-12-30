@@ -44,7 +44,6 @@ import {
   ensureDefaultRoleBindings,
   ensureUserProfile,
   fetchAbuseReports,
-  fetchAlertSessions,
   fetchAllAdminTags,
   fetchAllGuardiansForAdmin,
   fetchAllUsers,
@@ -57,7 +56,6 @@ import {
   fetchOwnerTags,
   fetchPublicTagByToken,
   fetchRoleAssignments,
-  fetchSimulatedComms,
   fetchTagBatches,
   fetchUserRoleAssignmentByEmail,
   getOrCreateFinderFingerprint,
@@ -372,22 +370,23 @@ export default function App() {
     if (!user) return;
     setDataLoading(true);
     try {
-      const userProf = await ensureUserProfile(user);
-      setProfile(userProf);
-
       const adminMode = isSuperAdminEmail(user.email);
       let b2bMode = false;
 
       if (adminMode) {
-        await seedStarterWorkspaceIfEmpty(user);
-        await ensureDefaultRoleBindings(user.uid);
+        // Run profile, one-time seed check, and default bindings check in parallel
+        // (seed & bindings short-circuit in memory/localStorage after first run)
+        const [userProf] = await Promise.all([
+          ensureUserProfile(user),
+          seedStarterWorkspaceIfEmpty(user),
+          ensureDefaultRoleBindings(user.uid),
+        ]);
+        setProfile(userProf);
 
+        // Alerts & comms are streamed by the live onSnapshot listeners below
+        // (no duplicate getDocs here).
         const [
-          ownerTagRes,
-          gList,
           allGList,
-          alertList,
-          commList,
           orgList,
           repList,
           blockList,
@@ -398,11 +397,7 @@ export default function App() {
           usersList,
           assignmentsList,
         ] = await Promise.all([
-          fetchOwnerTags(user.uid),
-          fetchOwnerGuardians(user.uid),
           fetchAllGuardiansForAdmin(),
-          fetchAlertSessions(user.uid, true),
-          fetchSimulatedComms(user.uid, true),
           fetchOrganisations(user.uid, true, user.email, userProf.orgId),
           fetchAbuseReports(user.uid, true),
           fetchBlockRules(user.uid, true),
@@ -414,12 +409,31 @@ export default function App() {
           fetchRoleAssignments(),
         ]);
 
-        setOwnerPublicTags(ownerTagRes.publicTags);
-        setOwnerPrivateMap(ownerTagRes.privateMap);
-        setGuardians(gList);
+        // Derive Super Admin's personal owner tags & guardians in memory when admin results are complete
+        let ownerPub = allTagRes.publicTags.filter((t) => t.ownerId === user.uid);
+        let ownerPriv: Record<string, PrivateTag> = {};
+        if (allTagRes.publicTags.length < 100) {
+          for (const t of ownerPub) {
+            const p = allTagRes.privateMap[t.publicToken];
+            if (p) ownerPriv[t.publicToken] = p;
+          }
+        } else {
+          const fallbackOwner = await fetchOwnerTags(user.uid);
+          ownerPub = fallbackOwner.publicTags;
+          ownerPriv = fallbackOwner.privateMap;
+        }
+
+        const ownerG =
+          allGList.length < 500
+            ? allGList
+                .filter((g) => g.ownerId === user.uid)
+                .sort((a, b) => a.priority - b.priority)
+            : await fetchOwnerGuardians(user.uid);
+
+        setOwnerPublicTags(ownerPub);
+        setOwnerPrivateMap(ownerPriv);
+        setGuardians(ownerG);
         setAllGuardians(allGList);
-        setAlerts(alertList);
-        setPersistedComms(commList);
         setOrganisations(orgList);
         setAbuseReports(repList);
         setBlockRules(blockList);
@@ -445,12 +459,14 @@ export default function App() {
           setFinderSelectedToken((prev) => prev || firstToken);
         }
       } else {
+        const userProf = await ensureUserProfile(user);
+        setProfile(userProf);
+
         // Personal Owner / Family workspace is ALWAYS locked ON and loaded for every signed-in user.
+        // Alerts & comms are streamed by the live onSnapshot listeners below.
         const [
           ownerTagRes,
           gList,
-          alertList,
-          commList,
           repList,
           blockList,
           orderList,
@@ -458,8 +474,6 @@ export default function App() {
         ] = await Promise.all([
           fetchOwnerTags(user.uid),
           fetchOwnerGuardians(user.uid),
-          fetchAlertSessions(user.uid, false),
-          fetchSimulatedComms(user.uid, false),
           fetchAbuseReports(user.uid, false),
           fetchBlockRules(user.uid, false),
           fetchOrders(user.uid, false),
@@ -470,8 +484,6 @@ export default function App() {
         setOwnerPrivateMap(ownerTagRes.privateMap);
         setGuardians(gList);
         setAllGuardians([]);
-        setAlerts(alertList);
-        setPersistedComms(commList);
         setAbuseReports(repList);
         setBlockRules(blockList);
         setOrders(orderList);
@@ -577,11 +589,14 @@ export default function App() {
     }
   }, [user, navigate, notify]);
 
+  const userUid = user?.uid || '';
+  const profileReady = Boolean(profile);
+
   useEffect(() => {
-    if (authReady && user) {
+    if (authReady && userUid) {
       refreshWorkspace();
     }
-  }, [authReady, user, refreshWorkspace]);
+  }, [authReady, userUid, refreshWorkspace]);
 
   // Complete any pending public purchase immediately after Google Sign-In
   useEffect(() => {
@@ -633,11 +648,12 @@ export default function App() {
   }, [authReady, user, refreshWorkspace, navigate, notify]);
 
   // Live Firestore listener for alertSessions (Owners & Super Admin only)
+  // Uses primitive deps so refreshing profile never tears down and re-reads listeners.
   useEffect(() => {
-    if (!authReady || !user || !profile || isB2bAdmin) return;
+    if (!authReady || !userUid || !profileReady || isB2bAdmin) return;
     const q = isAdmin
       ? query(collection(db, 'alertSessions'), orderBy('createdAt', 'desc'), limit(50))
-      : query(collection(db, 'alertSessions'), where('ownerId', '==', user.uid), limit(100));
+      : query(collection(db, 'alertSessions'), where('ownerId', '==', userUid), limit(100));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -652,14 +668,14 @@ export default function App() {
       },
     );
     return unsub;
-  }, [authReady, user, profile, isAdmin, isB2bAdmin, notify]);
+  }, [authReady, userUid, profileReady, isAdmin, isB2bAdmin, notify]);
 
   // Live listener for persisted simulatedComms (Owners & Super Admin only)
   useEffect(() => {
-    if (!authReady || !user || !profile || isB2bAdmin) return;
+    if (!authReady || !userUid || !profileReady || isB2bAdmin) return;
     const q = isAdmin
       ? query(collection(db, 'simulatedComms'), orderBy('createdAt', 'desc'), limit(40))
-      : query(collection(db, 'simulatedComms'), where('ownerId', '==', user.uid), limit(100));
+      : query(collection(db, 'simulatedComms'), where('ownerId', '==', userUid), limit(100));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -674,7 +690,7 @@ export default function App() {
       },
     );
     return unsub;
-  }, [authReady, user, profile, isAdmin, isB2bAdmin, notify]);
+  }, [authReady, userUid, profileReady, isAdmin, isB2bAdmin, notify]);
 
   const runGoogleAuth = async (intent: 'login' | 'signup' | null) => {
     setAuthError('');
