@@ -10,7 +10,7 @@ import {
   useParams,
 } from 'react-router-dom';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import {
   ShieldCheck,
   Building2,
@@ -37,7 +37,7 @@ import {
   Globe,
   UserCog,
 } from 'lucide-react';
-import { auth, db, googleAuthProvider, handleFirestoreError, OperationType } from './lib/firebase';
+import { auth, db, googleAuthProvider } from './lib/firebase';
 import {
   backfillTagCodeIndexes,
   DEFAULT_B2B_SCHOOL_EMAIL,
@@ -46,6 +46,7 @@ import {
   fetchAbuseReports,
   fetchAlertSessions,
   fetchAllAdminTags,
+  fetchAllGuardiansForAdmin,
   fetchAllUsers,
   fetchBlockRules,
   fetchOrders,
@@ -58,6 +59,7 @@ import {
   fetchRoleAssignments,
   fetchSimulatedComms,
   fetchTagBatches,
+  fetchUserRoleAssignmentByEmail,
   getOrCreateFinderFingerprint,
   isSuperAdminEmail,
   purchasePaidTagPack,
@@ -91,6 +93,7 @@ import { PublicLandingPage } from './components/PublicLandingPage';
 import { StickyScannerBar } from './components/StickyScannerBar';
 import { TagStatusText } from './components/StatusText';
 import { UxMeasurementsPage } from './components/UxMeasurementsPage';
+import { LocalSearchOverlay } from './components/LocalSearchOverlay';
 
 const PENDING_PURCHASE_STORAGE_KEY = 'qrscan_pending_public_purchase_v1';
 
@@ -253,6 +256,7 @@ export default function App() {
   const [allPublicTags, setAllPublicTags] = useState<PublicTag[]>([]);
   const [allPrivateMap, setAllPrivateMap] = useState<Record<string, PrivateTag>>({});
   const [guardians, setGuardians] = useState<Guardian[]>([]);
+  const [allGuardians, setAllGuardians] = useState<Guardian[]>([]);
   const [alerts, setAlerts] = useState<AlertSession[]>([]);
   const [persistedComms, setPersistedComms] = useState<SimulatedComm[]>([]);
   const [organisations, setOrganisations] = useState<Organisation[]>([]);
@@ -263,10 +267,13 @@ export default function App() {
   const [orders, setOrders] = useState<TagOrder[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [roleAssignments, setRoleAssignments] = useState<RoleAssignment[]>([]);
+  const [selfRoleAssignment, setSelfRoleAssignment] = useState<RoleAssignment | null>(null);
+  const [selectedB2bOrgId, setSelectedB2bOrgId] = useState<string>('');
 
   // Mobile Finder Studio & Interactive Simulator state
   const [finderSelectedToken, setFinderSelectedToken] = useState<string>('');
   const [simDrawerOpen, setSimDrawerOpen] = useState(false);
+  const [localSearchOpen, setLocalSearchOpen] = useState(false);
   const [localSimEvents, setLocalSimEvents] = useState<LocalSimEvent[]>([]);
   const [finderFingerprint, setFinderFingerprint] = useState<string>(() =>
     getOrCreateFinderFingerprint(),
@@ -302,11 +309,45 @@ export default function App() {
   const isAdmin = useMemo(() => isSuperAdminEmail(user?.email), [user?.email]);
   const isB2bAdmin = useMemo(() => {
     if (!user || isAdmin) return false;
+    if (organisations.length > 0) return true;
     if (profile?.accountRole === 'org_admin') return true;
     const normalizedEmail = (user.email || '').trim().toLowerCase();
     return normalizedEmail === DEFAULT_B2B_SCHOOL_EMAIL && profile?.accountRole !== 'owner';
-  }, [user, isAdmin, profile?.accountRole]);
-  const isOwnerOnly = Boolean(user) && !isAdmin && !isB2bAdmin;
+  }, [user, isAdmin, organisations.length, profile?.accountRole]);
+
+  const personalPersonaLabel = useMemo(() => {
+    const override = selfRoleAssignment?.personaOverride;
+    if (override === 'family_owner') return 'Family Owner';
+    if (override === 'single_owner') return 'Single Owner';
+    const hasChild = ownerPublicTags.some((t) => t.category === 'child');
+    return ownerPublicTags.length >= 2 || hasChild || guardians.length > 0
+      ? 'Family Owner'
+      : 'Single Owner';
+  }, [selfRoleAssignment?.personaOverride, ownerPublicTags, guardians.length]);
+
+  const userPersonaTags = useMemo(() => {
+    if (isAdmin) return ['Super Admin'];
+    const tags = [personalPersonaLabel];
+    if (organisations.some((o) => o.orgType === 'rwa')) tags.push('Society');
+    if (organisations.some((o) => o.orgType === 'school')) tags.push('School');
+    return tags;
+  }, [isAdmin, personalPersonaLabel, organisations]);
+
+  // Global Cmd/Ctrl+K shortcut strictly scoped to Super Admin
+  useEffect(() => {
+    if (!isAdmin) {
+      setLocalSearchOpen(false);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setLocalSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAdmin]);
 
   const defaultDashboardPath = isAdmin
     ? '/admin/users'
@@ -335,7 +376,7 @@ export default function App() {
       setProfile(userProf);
 
       const adminMode = isSuperAdminEmail(user.email);
-      const b2bMode = !adminMode && userProf.accountRole === 'org_admin';
+      let b2bMode = false;
 
       if (adminMode) {
         await seedStarterWorkspaceIfEmpty(user);
@@ -344,6 +385,7 @@ export default function App() {
         const [
           ownerTagRes,
           gList,
+          allGList,
           alertList,
           commList,
           orgList,
@@ -358,6 +400,7 @@ export default function App() {
         ] = await Promise.all([
           fetchOwnerTags(user.uid),
           fetchOwnerGuardians(user.uid),
+          fetchAllGuardiansForAdmin(),
           fetchAlertSessions(user.uid, true),
           fetchSimulatedComms(user.uid, true),
           fetchOrganisations(user.uid, true, user.email, userProf.orgId),
@@ -374,6 +417,7 @@ export default function App() {
         setOwnerPublicTags(ownerTagRes.publicTags);
         setOwnerPrivateMap(ownerTagRes.privateMap);
         setGuardians(gList);
+        setAllGuardians(allGList);
         setAlerts(alertList);
         setPersistedComms(commList);
         setOrganisations(orgList);
@@ -386,26 +430,78 @@ export default function App() {
         setOrgRoster(rosterList);
         setAllUsers(usersList);
         setRoleAssignments(assignmentsList);
+        setSelfRoleAssignment(
+          assignmentsList.find((r) => r.email.toLowerCase() === (user.email || '').toLowerCase()) ||
+            null,
+        );
+        if (orgList[0]) {
+          setSelectedB2bOrgId((prev) =>
+            prev && orgList.some((o) => o.orgId === prev) ? prev : orgList[0].orgId,
+          );
+        }
         void backfillTagCodeIndexes(allTagRes.publicTags);
         if (allTagRes.publicTags[0]) {
           const firstToken = allTagRes.publicTags[0].publicToken;
           setFinderSelectedToken((prev) => prev || firstToken);
         }
-      } else if (b2bMode) {
-        const orgList = await fetchOrganisations(user.uid, false, user.email, userProf.orgId);
-        setOrganisations(orgList);
-        setOwnerPublicTags([]);
-        setOwnerPrivateMap({});
-        setGuardians([]);
-        setAlerts([]);
-        setPersistedComms([]);
-        setAbuseReports([]);
-        setBlockRules([]);
-        setOrders([]);
+      } else {
+        // Personal Owner / Family workspace is ALWAYS locked ON and loaded for every signed-in user.
+        const [
+          ownerTagRes,
+          gList,
+          alertList,
+          commList,
+          repList,
+          blockList,
+          orderList,
+          myAssignment,
+        ] = await Promise.all([
+          fetchOwnerTags(user.uid),
+          fetchOwnerGuardians(user.uid),
+          fetchAlertSessions(user.uid, false),
+          fetchSimulatedComms(user.uid, false),
+          fetchAbuseReports(user.uid, false),
+          fetchBlockRules(user.uid, false),
+          fetchOrders(user.uid, false),
+          fetchUserRoleAssignmentByEmail(user.email || ''),
+        ]);
+
+        setOwnerPublicTags(ownerTagRes.publicTags);
+        setOwnerPrivateMap(ownerTagRes.privateMap);
+        setGuardians(gList);
+        setAllGuardians([]);
+        setAlerts(alertList);
+        setPersistedComms(commList);
+        setAbuseReports(repList);
+        setBlockRules(blockList);
+        setOrders(orderList);
         setAllUsers([]);
         setRoleAssignments([]);
+        setSelfRoleAssignment(myAssignment);
+
+        const assignedOrgIds = Array.isArray(myAssignment?.managedOrgIds)
+          ? myAssignment.managedOrgIds
+          : [];
+        const hasOrgRole =
+          userProf.accountRole === 'org_admin' ||
+          assignedOrgIds.length > 0 ||
+          ((user.email || '').trim().toLowerCase() === DEFAULT_B2B_SCHOOL_EMAIL &&
+            myAssignment?.accountRole !== 'owner');
+
+        const orgList = await fetchOrganisations(
+          user.uid,
+          false,
+          user.email,
+          hasOrgRole ? userProf.orgId || myAssignment?.orgId || '' : '',
+          hasOrgRole ? assignedOrgIds : [],
+        );
+        b2bMode = orgList.length > 0;
+        setOrganisations(orgList);
 
         if (orgList.length > 0) {
+          setSelectedB2bOrgId((prev) =>
+            prev && orgList.some((o) => o.orgId === prev) ? prev : orgList[0].orgId,
+          );
           const perOrg = await Promise.all(
             orgList.map((o) =>
               Promise.all([
@@ -420,49 +516,30 @@ export default function App() {
           const mergedOrgTags = perOrg.flatMap(([, , t]) => t);
           setBatches(mergedBatches);
           setOrgRoster(mergedRoster);
-          setAllPublicTags(mergedOrgTags);
-          setAllPrivateMap({});
-          if (mergedOrgTags[0]) {
-            const firstToken = mergedOrgTags[0].publicToken;
+
+          // Combine personal tags and org tags cleanly without duplicates
+          const mergedTagMap = new Map<string, PublicTag>();
+          for (const t of [...ownerTagRes.publicTags, ...mergedOrgTags]) {
+            mergedTagMap.set(t.publicToken, t);
+          }
+          const combinedTags = Array.from(mergedTagMap.values());
+          setAllPublicTags(combinedTags);
+          setAllPrivateMap(ownerTagRes.privateMap);
+          void backfillTagCodeIndexes(ownerTagRes.publicTags);
+          if (combinedTags[0]) {
+            const firstToken = combinedTags[0].publicToken;
             setFinderSelectedToken((prev) => prev || firstToken);
           }
         } else {
           setBatches([]);
           setOrgRoster([]);
-          setAllPublicTags([]);
-          setAllPrivateMap({});
-        }
-      } else {
-        const [ownerTagRes, gList, alertList, commList, repList, blockList, orderList] =
-          await Promise.all([
-            fetchOwnerTags(user.uid),
-            fetchOwnerGuardians(user.uid),
-            fetchAlertSessions(user.uid, false),
-            fetchSimulatedComms(user.uid, false),
-            fetchAbuseReports(user.uid, false),
-            fetchBlockRules(user.uid, false),
-            fetchOrders(user.uid, false),
-          ]);
-
-        setOwnerPublicTags(ownerTagRes.publicTags);
-        setOwnerPrivateMap(ownerTagRes.privateMap);
-        setGuardians(gList);
-        setAlerts(alertList);
-        setPersistedComms(commList);
-        setAbuseReports(repList);
-        setBlockRules(blockList);
-        setOrders(orderList);
-        setOrganisations([]);
-        setBatches([]);
-        setOrgRoster([]);
-        setAllUsers([]);
-        setRoleAssignments([]);
-        setAllPublicTags(ownerTagRes.publicTags);
-        setAllPrivateMap(ownerTagRes.privateMap);
-        void backfillTagCodeIndexes(ownerTagRes.publicTags);
-        if (ownerTagRes.publicTags[0]) {
-          const firstToken = ownerTagRes.publicTags[0].publicToken;
-          setFinderSelectedToken((prev) => prev || firstToken);
+          setAllPublicTags(ownerTagRes.publicTags);
+          setAllPrivateMap(ownerTagRes.privateMap);
+          void backfillTagCodeIndexes(ownerTagRes.publicTags);
+          if (ownerTagRes.publicTags[0]) {
+            const firstToken = ownerTagRes.publicTags[0].publicToken;
+            setFinderSelectedToken((prev) => prev || firstToken);
+          }
         }
       }
 
@@ -559,8 +636,8 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !user || !profile || isB2bAdmin) return;
     const q = isAdmin
-      ? query(collection(db, 'alertSessions'), limit(50))
-      : query(collection(db, 'alertSessions'), where('ownerId', '==', user.uid), limit(50));
+      ? query(collection(db, 'alertSessions'), orderBy('createdAt', 'desc'), limit(50))
+      : query(collection(db, 'alertSessions'), where('ownerId', '==', user.uid), limit(100));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -570,18 +647,19 @@ export default function App() {
         setAlerts(items);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'alertSessions');
+        console.error('Live alertSessions listener error:', error.message);
+        notify('Live alert updates were interrupted. Refresh to sync the latest alerts.');
       },
     );
     return unsub;
-  }, [authReady, user, profile, isAdmin, isB2bAdmin]);
+  }, [authReady, user, profile, isAdmin, isB2bAdmin, notify]);
 
   // Live listener for persisted simulatedComms (Owners & Super Admin only)
   useEffect(() => {
     if (!authReady || !user || !profile || isB2bAdmin) return;
     const q = isAdmin
-      ? query(collection(db, 'simulatedComms'), limit(40))
-      : query(collection(db, 'simulatedComms'), where('ownerId', '==', user.uid), limit(40));
+      ? query(collection(db, 'simulatedComms'), orderBy('createdAt', 'desc'), limit(40))
+      : query(collection(db, 'simulatedComms'), where('ownerId', '==', user.uid), limit(100));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -591,11 +669,12 @@ export default function App() {
         setPersistedComms(items);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'simulatedComms');
+        console.error('Live simulatedComms listener error:', error.message);
+        notify('Live simulator comms sync was interrupted. Refresh to resync.');
       },
     );
     return unsub;
-  }, [authReady, user, profile, isAdmin, isB2bAdmin]);
+  }, [authReady, user, profile, isAdmin, isB2bAdmin, notify]);
 
   const runGoogleAuth = async (intent: 'login' | 'signup' | null) => {
     setAuthError('');
@@ -934,23 +1013,72 @@ export default function App() {
     ],
   };
 
-  // Strictly isolate visible navigation sections by user role
+  // Personal Owner / Family access is locked ON for every user;
+  // B2B admins additionally see their Society / School workspace + switcher.
+  const isInB2bSurface = location.pathname.startsWith('/b2b');
   const navGroups: NavGroup[] = isAdmin
     ? [superAdminNavGroup, b2bNavGroup, ownerNavGroup, toolsNavGroup]
     : isB2bAdmin
-      ? [b2bNavGroup, toolsNavGroup]
+      ? [b2bNavGroup, ownerNavGroup, toolsNavGroup]
       : [ownerNavGroup, toolsNavGroup];
 
-  const roleLabel = isAdmin
-    ? 'Super Admin'
-    : isB2bAdmin
-      ? 'B2B School / Society Admin'
-      : 'Owner Account';
+  const roleLabel = userPersonaTags.join(' · ');
 
   const breadcrumb = getBreadcrumbMeta(location.pathname);
 
+  const renderWorkspaceSwitcher = (onItemClick?: () => void) => {
+    if (isAdmin || !isB2bAdmin || organisations.length === 0) return null;
+    return (
+      <div className="mb-4 p-2.5 rounded-xl bg-[#F7F5F0] border border-[#E5E1D8] space-y-1.5">
+        <div className="px-1 text-[10px] font-bold uppercase tracking-wider text-[#57534E]">
+          Switch Workspace
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            navigate('/owner/family-tags');
+            onItemClick?.();
+          }}
+          className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
+            !isInB2bSurface
+              ? 'bg-white text-[#0F766E] border border-[#B2DFDA] shadow-2xs'
+              : 'text-[#44403C] hover:bg-white/70 border border-transparent'
+          }`}
+        >
+          <span className="truncate">{personalPersonaLabel}</span>
+          <span className="font-mono text-[10px] text-[#78716C] shrink-0">Personal</span>
+        </button>
+        {organisations.map((org) => {
+          const active = isInB2bSurface && (selectedB2bOrgId === org.orgId || (!selectedB2bOrgId && organisations[0]?.orgId === org.orgId));
+          return (
+            <button
+              key={org.orgId}
+              type="button"
+              onClick={() => {
+                setSelectedB2bOrgId(org.orgId);
+                navigate('/b2b/overview');
+                onItemClick?.();
+              }}
+              className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
+                active
+                  ? 'bg-white text-[#0F766E] border border-[#B2DFDA] shadow-2xs'
+                  : 'text-[#44403C] hover:bg-white/70 border border-transparent'
+              }`}
+            >
+              <span className="truncate">{org.name}</span>
+              <span className="font-mono text-[10px] text-[#78716C] shrink-0">
+                {org.orgType === 'rwa' ? 'Society' : org.orgType === 'school' ? 'School' : 'Dealer'}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
   const renderSidebarLinks = (onItemClick?: () => void) => (
     <div className="space-y-5">
+      {renderWorkspaceSwitcher(onItemClick)}
       {navGroups.map((group) => (
         <div key={group.heading} className="space-y-1">
           <div className="px-3 text-[11px] font-bold uppercase tracking-wider text-slate-600">
@@ -1145,6 +1273,8 @@ export default function App() {
     organisations,
     roster: orgRoster,
     batches,
+    controlledOrgId: selectedB2bOrgId,
+    onSelectOrgId: setSelectedB2bOrgId,
     onRefresh: refreshWorkspace,
     onPreviewTagInFinder: handlePreviewTagInFinder,
     onNotify: notify,
@@ -1159,11 +1289,14 @@ export default function App() {
     batches,
     allPublicTags,
     allPrivateMap,
+    allGuardians,
     abuseReports,
     blockRules,
     orders,
+    alerts,
     onRefresh: refreshWorkspace,
     onPreviewTagInFinder: handlePreviewTagInFinder,
+    onNavigateSection: (sec: string) => navigate(`/admin/${sec}`),
     onNotify: notify,
   };
 
@@ -1274,6 +1407,24 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setLocalSearchOpen(true)}
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center md:justify-between gap-3 px-2.5 md:px-3 py-2 text-xs text-slate-500 bg-slate-50 hover:bg-white hover:border-teal-300 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 md:w-64 lg:w-72"
+                aria-label="Open local search (Command K)"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <span className="hidden md:inline truncate">
+                    Search tag, token, vehicle #, email…
+                  </span>
+                </span>
+                <kbd className="hidden md:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-500 bg-white border border-slate-200 rounded shrink-0">
+                  ⌘K
+                </kbd>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSimDrawerOpen(true)}
@@ -1298,66 +1449,30 @@ export default function App() {
             </div>
           ) : (
             <Routes>
-              {/* Owner Dashboard Routes — Owners & Super Admin ONLY */}
+              {/* Owner Dashboard Routes — Permanently locked ON for every signed-in user */}
               <Route
                 path="/owner/family-tags"
-                element={
-                  isOwnerOnly || isAdmin ? (
-                    <OwnerDashboard section="family-tags" {...ownerProps} />
-                  ) : (
-                    <Navigate to={defaultDashboardPath} replace />
-                  )
-                }
+                element={<OwnerDashboard section="family-tags" {...ownerProps} />}
               />
               <Route
                 path="/owner/alert-history"
-                element={
-                  isOwnerOnly || isAdmin ? (
-                    <OwnerDashboard section="alert-history" {...ownerProps} />
-                  ) : (
-                    <Navigate to={defaultDashboardPath} replace />
-                  )
-                }
+                element={<OwnerDashboard section="alert-history" {...ownerProps} />}
               />
               <Route
                 path="/owner/guardians"
-                element={
-                  isOwnerOnly || isAdmin ? (
-                    <OwnerDashboard section="guardians" {...ownerProps} />
-                  ) : (
-                    <Navigate to={defaultDashboardPath} replace />
-                  )
-                }
+                element={<OwnerDashboard section="guardians" {...ownerProps} />}
               />
               <Route
                 path="/owner/blocked-devices"
-                element={
-                  isOwnerOnly || isAdmin ? (
-                    <OwnerDashboard section="blocked-devices" {...ownerProps} />
-                  ) : (
-                    <Navigate to={defaultDashboardPath} replace />
-                  )
-                }
+                element={<OwnerDashboard section="blocked-devices" {...ownerProps} />}
               />
               <Route
                 path="/owner/buy-tag"
-                element={
-                  isOwnerOnly || isAdmin ? (
-                    <OwnerDashboard section="buy-tag" {...ownerProps} />
-                  ) : (
-                    <Navigate to={defaultDashboardPath} replace />
-                  )
-                }
+                element={<OwnerDashboard section="buy-tag" {...ownerProps} />}
               />
               <Route
                 path="/owner/activate"
-                element={
-                  isOwnerOnly || isAdmin ? (
-                    <OwnerDashboard section="activate" {...ownerProps} />
-                  ) : (
-                    <Navigate to={defaultDashboardPath} replace />
-                  )
-                }
+                element={<OwnerDashboard section="activate" {...ownerProps} />}
               />
 
               {/* B2B Societies & Schools Routes — Assigned B2B Admins & Super Admin ONLY */}
@@ -1479,7 +1594,7 @@ export default function App() {
               {/* Default / Fallback Redirects strictly to role's home */}
               <Route
                 path="/owner"
-                element={<Navigate to={isOwnerOnly || isAdmin ? '/owner/family-tags' : defaultDashboardPath} replace />}
+                element={<Navigate to="/owner/family-tags" replace />}
               />
               <Route
                 path="/b2b"
@@ -1517,6 +1632,28 @@ export default function App() {
           </div>
         </footer>
       </div>
+
+      {/* Super Admin Local Instant Search 75% Overlay */}
+      {isAdmin && localSearchOpen && (
+        <LocalSearchOverlay
+          open={localSearchOpen}
+          onClose={() => setLocalSearchOpen(false)}
+          allPublicTags={allPublicTags}
+          allPrivateMap={allPrivateMap}
+          allUsers={allUsers}
+          roleAssignments={roleAssignments}
+          organisations={organisations}
+          orders={orders}
+          allGuardians={allGuardians}
+          alerts={alerts}
+          abuseReports={abuseReports}
+          batches={batches}
+          onNavigate={(path) => navigate(path)}
+          onSelectB2bOrgId={(orgId) => setSelectedB2bOrgId(orgId)}
+          onPreviewTagInFinder={handlePreviewTagInFinder}
+          onNotify={notify}
+        />
+      )}
 
       {/* Interactive Communications Simulator Drawer */}
       <CommsSimulatorDrawer

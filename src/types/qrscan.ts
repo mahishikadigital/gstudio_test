@@ -52,6 +52,12 @@ export interface UserProfile {
   updatedAt: Timestamp | null;
 }
 
+export type PersonaOverride = 'auto' | 'single_owner' | 'family_owner';
+
+export type PersonalPersona = 'single_owner' | 'family_owner';
+
+export type PersonaTagKey = 'single_owner' | 'family_owner' | 'society' | 'school';
+
 export interface Organisation {
   orgId: string;
   name: string;
@@ -60,6 +66,7 @@ export interface Organisation {
   contactName: string;
   adminUid: string;
   adminEmail?: string;
+  adminEmails?: string[];
   planTier: PlanTier;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
@@ -70,6 +77,8 @@ export interface RoleAssignment {
   email: string;
   accountRole: 'owner' | 'org_admin';
   orgId: string;
+  managedOrgIds?: string[];
+  personaOverride?: PersonaOverride;
   assignedByUid: string;
   note: string;
   updatedAt: Timestamp | null;

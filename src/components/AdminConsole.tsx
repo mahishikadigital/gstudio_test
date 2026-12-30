@@ -5,21 +5,16 @@ import {
   Download,
   Building2,
   ShieldAlert,
-  Search,
-  Smartphone,
   Ban,
   CheckCircle2,
-  Copy,
   Layers,
   Receipt,
-  UserCog,
-  UserPlus,
-  Trash2,
-  ShieldCheck,
 } from 'lucide-react';
 import type {
   AbuseReport,
+  AlertSession,
   BlockRule,
+  Guardian,
   Organisation,
   OrgType,
   PlanTier,
@@ -32,20 +27,17 @@ import type {
   UserProfile,
 } from '../types/qrscan';
 import {
-  ADMIN_EMAIL,
-  adminUpdateTagStatus,
-  assignUserRoleByAdmin,
   createPartnerOrganisation,
-  deleteRoleAssignmentByAdmin,
   downloadCsvFile,
   generateNonSequentialTagBatch,
   type GeneratedTagExportRow,
-  isSuperAdminEmail,
   moderateAbuseReport,
   removeBlockRule,
   TAG_PACK_CATALOG,
 } from '../lib/qrscanService';
-import { AbuseStatusText, formatShortDateTime, TagStatusText } from './StatusText';
+import { AbuseStatusText, formatShortDateTime } from './StatusText';
+import { SupportTagLookup } from './SupportTagLookup';
+import { UserRoleAccess } from './UserRoleAccess';
 
 export type AdminSection =
   | 'users'
@@ -65,11 +57,14 @@ interface Props {
   batches: TagBatch[];
   allPublicTags: PublicTag[];
   allPrivateMap: Record<string, PrivateTag>;
+  allGuardians: Guardian[];
   abuseReports: AbuseReport[];
   blockRules: BlockRule[];
   orders: TagOrder[];
+  alerts: AlertSession[];
   onRefresh: () => Promise<void>;
   onPreviewTagInFinder: (tag: PublicTag) => void;
+  onNavigateSection?: (section: AdminSection) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -83,11 +78,14 @@ export function AdminConsole({
   batches,
   allPublicTags,
   allPrivateMap,
+  allGuardians,
   abuseReports,
   blockRules,
   orders,
+  alerts,
   onRefresh,
   onPreviewTagInFinder,
+  onNavigateSection,
   onNotify,
 }: Props) {
   // Batch generator state
@@ -110,18 +108,6 @@ export function AdminConsole({
   const [orgPlan, setOrgPlan] = useState<PlanTier>('society_annual');
   const [creatingOrg, setCreatingOrg] = useState(false);
 
-  // User & Role assignment state
-  const [assignEmail, setAssignEmail] = useState('');
-  const [assignRole, setAssignRole] = useState<'owner' | 'org_admin'>('org_admin');
-  const [assignOrgId, setAssignOrgId] = useState(organisations[0]?.orgId || 'org_nps_indiranagar');
-  const [assignNote, setAssignNote] = useState('');
-  const [assigningRole, setAssigningRole] = useState(false);
-  const [assignError, setAssignError] = useState('');
-  const [updatingEmail, setUpdatingEmail] = useState('');
-
-  // Support Lookup state
-  const [lookupQuery, setLookupQuery] = useState('');
-
   const openAbuseCount = abuseReports.filter(
     (r) => r.status === 'open' || r.status === 'investigating',
   ).length;
@@ -134,18 +120,6 @@ export function AdminConsole({
     () => orders.filter((o) => o.status === 'paid').reduce((sum, o) => sum + o.quantity, 0),
     [orders],
   );
-
-  const lookupTags = useMemo(() => {
-    const q = lookupQuery.trim().toLowerCase();
-    if (!q) return allPublicTags.slice(0, 40);
-    return allPublicTags.filter(
-      (t) =>
-        t.tagCode.toLowerCase().includes(q) ||
-        t.publicToken.toLowerCase().includes(q) ||
-        t.status.toLowerCase().includes(q) ||
-        t.batchId.toLowerCase().includes(q),
-    );
-  }, [allPublicTags, lookupQuery]);
 
   if (!isAdmin) {
     return (
@@ -206,71 +180,6 @@ export function AdminConsole({
     }
   };
 
-  const handleAssignUserRole = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAssignError('');
-    const cleanEmail = assignEmail.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      setAssignError('Enter a valid Google email address.');
-      return;
-    }
-    if (assignRole === 'org_admin' && !assignOrgId) {
-      setAssignError('Select a B2B Society or School for B2B Admin access.');
-      return;
-    }
-    setAssigningRole(true);
-    try {
-      const matchedUser = users.find((u) => u.email.toLowerCase() === cleanEmail);
-      await assignUserRoleByAdmin({
-        adminUid,
-        targetEmail: cleanEmail,
-        targetUid: matchedUser?.uid,
-        accountRole: assignRole,
-        orgId: assignRole === 'org_admin' ? assignOrgId : '',
-        previousOrgId: matchedUser?.orgId || '',
-        note: assignNote.trim(),
-      });
-      setAssignEmail('');
-      setAssignNote('');
-      await onRefresh();
-      onNotify(
-        `Assigned ${cleanEmail} as ${
-          assignRole === 'org_admin' ? 'B2B Partner Admin' : 'Single Owner'
-        }.`,
-      );
-    } catch (err) {
-      setAssignError(err instanceof Error ? err.message : 'Unable to save role assignment.');
-    } finally {
-      setAssigningRole(false);
-    }
-  };
-
-  const handleQuickRoleUpdate = async (
-    email: string,
-    targetUid: string | undefined,
-    nextRole: 'owner' | 'org_admin',
-    nextOrgId: string,
-    previousOrgId?: string,
-  ) => {
-    setUpdatingEmail(email);
-    try {
-      await assignUserRoleByAdmin({
-        adminUid,
-        targetEmail: email,
-        targetUid,
-        accountRole: nextRole,
-        orgId: nextRole === 'org_admin' ? nextOrgId : '',
-        previousOrgId,
-      });
-      await onRefresh();
-      onNotify(
-        `Updated ${email} to ${nextRole === 'org_admin' ? 'B2B Partner Admin' : 'Single Owner'}.`,
-      );
-    } finally {
-      setUpdatingEmail('');
-    }
-  };
-
   const handleExportGeneratedCsv = () => {
     if (!latestGenerated) return;
     downloadCsvFile(
@@ -288,282 +197,29 @@ export function AdminConsole({
   };
 
   // =========================================================================
-  // ROUTE: /admin/users — SUPER ADMIN USER & ROLE MANAGEMENT
+  // ROUTE: /admin/users — SUPER ADMIN USER & ROLE MANAGEMENT (4 PERSONAS)
   // =========================================================================
   if (section === 'users') {
-    const orgMap = new Map(organisations.map((o) => [o.orgId, o]));
-    const assignmentByEmail = new Map(roleAssignments.map((r) => [r.email.toLowerCase(), r]));
-    const userByEmail = new Map(users.map((u) => [u.email.toLowerCase(), u]));
-    const allEmails = Array.from(
-      new Set([
-        ADMIN_EMAIL,
-        ...users.map((u) => u.email.toLowerCase()),
-        ...roleAssignments.map((r) => r.email.toLowerCase()),
-      ]),
-    );
-
-    const b2bCount = allEmails.filter((em) => {
-      if (isSuperAdminEmail(em)) return false;
-      const role = assignmentByEmail.get(em)?.accountRole || userByEmail.get(em)?.accountRole;
-      return role === 'org_admin';
-    }).length;
-    const ownerCount = allEmails.filter((em) => {
-      if (isSuperAdminEmail(em)) return false;
-      const role = assignmentByEmail.get(em)?.accountRole || userByEmail.get(em)?.accountRole || 'owner';
-      return role === 'owner';
-    }).length;
-
     return (
-      <div className="space-y-6">
-        <div>
-          <h2 className="font-display text-lg sm:text-xl font-bold text-slate-950">
-            User & Role Access Control
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            Assign any email to Single Owner access or isolated B2B Society / School access. Only{' '}
-            <span className="font-mono font-semibold text-slate-900">{ADMIN_EMAIL}</span> holds Super Admin control.
-          </p>
-        </div>
-
-        {/* Role Governance Summary Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 bg-white border border-slate-200 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
-          <div className="p-4 sm:p-5">
-            <div className="text-xs font-medium text-slate-600">Super Admin (Locked)</div>
-            <div className="mt-1 font-mono text-sm font-bold text-teal-800 truncate">
-              {ADMIN_EMAIL}
-            </div>
-          </div>
-          <div className="p-4 sm:p-5">
-            <div className="text-xs font-medium text-slate-600">B2B Society / School Admins</div>
-            <div className="mt-1 font-display text-2xl font-bold text-slate-950 tabular-nums">
-              {b2bCount}
-            </div>
-          </div>
-          <div className="p-4 sm:p-5">
-            <div className="text-xs font-medium text-slate-600">Single Owner Accounts</div>
-            <div className="mt-1 font-display text-2xl font-bold text-slate-950 tabular-nums">
-              {ownerCount}
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Assign / Pre-Assign Email Form */}
-          <form
-            onSubmit={handleAssignUserRole}
-            className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
-          >
-            <div className="flex items-center gap-2">
-              <UserPlus className="w-4 h-4 text-teal-700" />
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-950">
-                Assign User or B2B Partner Access
-              </h3>
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Works for existing users and pre-authorizes new emails before their first Google sign-in.
-            </p>
-
-            <div className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  User Google Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={assignEmail}
-                  onChange={(e) => setAssignEmail(e.target.value)}
-                  placeholder="e.g., pintu.collegedunia@gmail.com"
-                  className="w-full h-11 px-3.5 text-sm text-slate-950 placeholder:text-slate-500 border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  Dashboard Access Level
-                </label>
-                <select
-                  value={assignRole}
-                  onChange={(e) => setAssignRole(e.target.value as 'owner' | 'org_admin')}
-                  className="w-full h-11 px-3 text-sm text-slate-950 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
-                >
-                  <option value="owner">Single Owner (Owner Dashboard Only)</option>
-                  <option value="org_admin">B2B Admin (Society / School Section Only)</option>
-                </select>
-              </div>
-
-              {assignRole === 'org_admin' && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-800 mb-1">
-                    Assigned Society / School
-                  </label>
-                  <select
-                    value={assignOrgId}
-                    onChange={(e) => setAssignOrgId(e.target.value)}
-                    className="w-full h-11 px-3 text-sm text-slate-950 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
-                  >
-                    {organisations.map((o) => (
-                      <option key={o.orgId} value={o.orgId}>
-                        {o.name} ({o.orgType.toUpperCase()})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  Admin Note (optional)
-                </label>
-                <input
-                  type="text"
-                  maxLength={140}
-                  value={assignNote}
-                  onChange={(e) => setAssignNote(e.target.value)}
-                  placeholder="e.g., B2B School Coordinator"
-                  className="w-full h-11 px-3.5 text-sm text-slate-950 placeholder:text-slate-500 border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
-                />
-              </div>
-            </div>
-
-            {assignError && (
-              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
-                {assignError}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={assigningRole}
-              className="w-full min-h-[44px] text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors"
-            >
-              {assigningRole ? 'Saving Role Assignment…' : 'Save Role Access'}
-            </button>
-          </form>
-
-          {/* Directory of Users & Role Rules */}
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <UserCog className="w-4 h-4 text-teal-700" />
-                <h3 className="font-display text-sm sm:text-base font-bold text-slate-950">
-                  Assigned Accounts & Access Directory ({allEmails.length})
-                </h3>
-              </div>
-            </div>
-
-            <div className="divide-y divide-slate-200">
-              {allEmails.map((em) => {
-                const isRootSuperAdmin = isSuperAdminEmail(em);
-                const prof = userByEmail.get(em);
-                const rule = assignmentByEmail.get(em);
-                const currentRole = isRootSuperAdmin
-                  ? 'super_admin'
-                  : rule?.accountRole || prof?.accountRole || 'owner';
-                const currentOrgId = isRootSuperAdmin
-                  ? ''
-                  : rule?.orgId || prof?.orgId || '';
-                const assignedOrg = currentOrgId ? orgMap.get(currentOrgId) : undefined;
-                const busy = updatingEmail === em;
-
-                return (
-                  <div
-                    key={em}
-                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-950 truncate">
-                          {prof?.displayName || em.split('@')[0]}
-                        </span>
-                        <span aria-hidden="true" className="text-slate-300">
-                          ·
-                        </span>
-                        <span
-                          className={`text-xs font-semibold ${
-                            isRootSuperAdmin
-                              ? 'text-teal-800'
-                              : currentRole === 'org_admin'
-                                ? 'text-indigo-800'
-                                : 'text-slate-700'
-                          }`}
-                        >
-                          {isRootSuperAdmin
-                            ? 'Super Admin'
-                            : currentRole === 'org_admin'
-                              ? 'B2B Partner Admin'
-                              : 'Single Owner'}
-                        </span>
-                      </div>
-                      <div className="font-mono text-xs text-slate-700 break-all">{em}</div>
-                      <div className="text-xs text-slate-600">
-                        {isRootSuperAdmin
-                          ? 'Full platform governance · Locked'
-                          : currentRole === 'org_admin'
-                            ? `B2B Access Only → ${assignedOrg?.name || currentOrgId || 'Select Organisation'}`
-                            : 'Owner Dashboard Only (Family Tags, Alerts, Guardians)'}
-                        {!prof && !isRootSuperAdmin ? ' · Pre-authorized (awaiting first login)' : ''}
-                      </div>
-                    </div>
-
-                    {isRootSuperAdmin ? (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 shrink-0">
-                        <ShieldCheck className="w-4 h-4" />
-                        Locked Super Admin
-                      </span>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <select
-                          aria-label={`Change role for ${em}`}
-                          disabled={busy}
-                          value={currentRole === 'org_admin' ? `org:${currentOrgId}` : 'owner'}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val === 'owner') {
-                              handleQuickRoleUpdate(em, prof?.uid, 'owner', '', currentOrgId);
-                            } else if (val.startsWith('org:')) {
-                              handleQuickRoleUpdate(
-                                em,
-                                prof?.uid,
-                                'org_admin',
-                                val.slice(4),
-                                currentOrgId,
-                              );
-                            }
-                          }}
-                          className="min-h-[42px] px-3 text-xs font-medium text-slate-900 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
-                        >
-                          <option value="owner">Single Owner Only</option>
-                          {organisations.map((o) => (
-                            <option key={o.orgId} value={`org:${o.orgId}`}>
-                              B2B: {o.name}
-                            </option>
-                          ))}
-                        </select>
-
-                        {rule && !prof && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await deleteRoleAssignmentByAdmin(rule.emailKey);
-                              await onRefresh();
-                              onNotify(`Removed pre-assigned rule for ${em}.`);
-                            }}
-                            aria-label={`Remove pre-assignment for ${em}`}
-                            className="min-h-[42px] min-w-[42px] flex items-center justify-center text-slate-600 hover:text-red-700 hover:bg-red-50 border border-slate-200 rounded-lg"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      </div>
+      <UserRoleAccess
+        adminUid={adminUid}
+        users={users}
+        roleAssignments={roleAssignments}
+        organisations={organisations}
+        batches={batches}
+        allPublicTags={allPublicTags}
+        allPrivateMap={allPrivateMap}
+        allGuardians={allGuardians}
+        onRefresh={onRefresh}
+        onPreviewTagInFinder={onPreviewTagInFinder}
+        onNavigateToTagLookup={
+          onNavigateSection ? () => onNavigateSection('tag-lookup') : undefined
+        }
+        onNavigateToOrganisations={
+          onNavigateSection ? () => onNavigateSection('organisations') : undefined
+        }
+        onNotify={onNotify}
+      />
     );
   }
 
@@ -1150,116 +806,17 @@ export function AdminConsole({
   // ROUTE: /admin/tag-lookup
   // =========================================================================
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="font-display text-lg font-bold text-slate-900">Support Tag Lookup</h2>
-        <p className="text-xs text-slate-500 mt-0.5">
-          Search any QR tag across retail and partner batches, inspect scratch PINs, preview scan views, or revoke lost stickers.
-        </p>
-      </div>
-
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[240px] max-w-md">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={lookupQuery}
-              onChange={(e) => setLookupQuery(e.target.value)}
-              placeholder="Search any Tag Code, Public Token, Batch, or Status…"
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-teal-600"
-            />
-          </div>
-          <span className="text-xs text-slate-500">
-            Unactivated scratch PINs shown for activation QA
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500">
-                <th className="py-2.5 px-5">Tag Code / Token</th>
-                <th className="py-2.5 px-4">Type</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4">Scratch PIN</th>
-                <th className="py-2.5 px-5 text-right">Support Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
-              {lookupTags.map((t) => {
-                const priv = allPrivateMap[t.publicToken];
-                return (
-                  <tr key={t.publicToken} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-5">
-                      <div className="font-mono font-semibold text-slate-900">{t.tagCode}</div>
-                      <div className="font-mono text-[11px] text-slate-500">{t.publicToken}</div>
-                    </td>
-                    <td className="py-3 px-4 capitalize text-slate-600">{t.category}</td>
-                    <td className="py-3 px-4">
-                      <TagStatusText status={t.status} />
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-700">
-                      {priv?.activationPin ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard?.writeText(priv.activationPin);
-                            onNotify(`Copied scratch PIN ${priv.activationPin} for ${t.tagCode}.`);
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-teal-700"
-                        >
-                          {priv.activationPin}
-                          <Copy className="w-3 h-3 text-slate-400" />
-                        </button>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td className="py-3 px-5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onPreviewTagInFinder(t)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded"
-                        >
-                          <Smartphone className="w-3 h-3" />
-                          Scan View
-                        </button>
-                        {t.status !== 'revoked' ? (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await adminUpdateTagStatus(t, 'revoked');
-                              await onRefresh();
-                              onNotify(`Revoked tag ${t.tagCode}.`);
-                            }}
-                            className="px-2.5 py-1 text-[11px] font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded"
-                          >
-                            Revoke
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await adminUpdateTagStatus(t, t.ownerId ? 'active' : 'unactivated');
-                              await onRefresh();
-                              onNotify(`Restored tag ${t.tagCode}.`);
-                            }}
-                            className="px-2.5 py-1 text-[11px] font-medium text-emerald-700 bg-white border border-emerald-200 hover:bg-emerald-50 rounded"
-                          >
-                            Restore
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+    <SupportTagLookup
+      users={users}
+      organisations={organisations}
+      batches={batches}
+      orders={orders}
+      alerts={alerts}
+      abuseReports={abuseReports}
+      cachedPrivateMap={allPrivateMap}
+      onRefresh={onRefresh}
+      onPreviewTagInFinder={onPreviewTagInFinder}
+      onNotify={onNotify}
+    />
   );
 }

@@ -34,6 +34,8 @@ interface Props {
   organisations: Organisation[];
   roster: OrgRosterEntry[];
   batches: TagBatch[];
+  controlledOrgId?: string;
+  onSelectOrgId?: (orgId: string) => void;
   onRefresh: () => Promise<void>;
   onPreviewTagInFinder: (tag: PublicTag) => void;
   onNotify: (msg: string) => void;
@@ -44,6 +46,8 @@ export function B2bConsole({
   organisations,
   roster,
   batches,
+  controlledOrgId,
+  onSelectOrgId,
   onRefresh,
   onPreviewTagInFinder,
   onNotify,
@@ -54,9 +58,15 @@ export function B2bConsole({
   const [editingToken, setEditingToken] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
 
+  const effectiveOrgId = controlledOrgId || selectedOrgId;
+  const handleSelectOrg = (nextId: string) => {
+    setSelectedOrgId(nextId);
+    onSelectOrgId?.(nextId);
+  };
+
   const activeOrg = useMemo(
-    () => organisations.find((o) => o.orgId === selectedOrgId) || organisations[0] || null,
-    [organisations, selectedOrgId],
+    () => organisations.find((o) => o.orgId === effectiveOrgId) || organisations[0] || null,
+    [organisations, effectiveOrgId],
   );
 
   const orgEntries = useMemo(() => {
@@ -127,7 +137,7 @@ export function B2bConsole({
       <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
         <select
           value={activeOrg.orgId}
-          onChange={(e) => setSelectedOrgId(e.target.value)}
+          onChange={(e) => handleSelectOrg(e.target.value)}
           className="w-full sm:w-auto min-h-[44px] px-3.5 text-sm font-semibold text-slate-950 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
         >
           {organisations.map((o) => (

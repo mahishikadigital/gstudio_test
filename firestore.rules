@@ -36,29 +36,40 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    function truncate120(s) {
+      return s.size() > 120 ? s[0:120] : s;
+    }
+
     function isAdmin() {
       return isVerified() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'mahishika.digital@gmail.com'
+        (request.auth.token.email is string && request.auth.token.email.lower() == 'mahishika.digital@gmail.com')
       );
     }
 
     function isPreAssignedSchoolAdmin(orgId) {
       return isVerified() &&
-        request.auth.token.email == 'pintu.collegedunia@gmail.com' &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'pintu.collegedunia@gmail.com' &&
         orgId == 'org_nps_indiranagar';
     }
 
     function emailKeyFromToken() {
-      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+      return truncate120(request.auth.token.email.lower().replace('[^a-z0-9]', '_'));
     }
 
     function hasAssignedOrgRole(role, orgId) {
       return isVerified() &&
         request.auth.token.email is string &&
         exists(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())) &&
-        get(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())).data.accountRole == role &&
-        get(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())).data.orgId == orgId;
+        get(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())).data.accountRole == role && (
+          get(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())).data.orgId == orgId ||
+          (
+            'managedOrgIds' in get(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())).data &&
+            get(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())).data.managedOrgIds is list &&
+            orgId in get(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())).data.managedOrgIds
+          )
+        );
     }
 
     function isOrgAdmin(orgId) {
@@ -69,8 +80,16 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/organisations/$(orgId)) && (
               get(/databases/$(database)/documents/organisations/$(orgId)).data.adminUid == request.auth.uid ||
               (
+                request.auth.token.email is string &&
                 'adminEmail' in get(/databases/$(database)/documents/organisations/$(orgId)).data &&
-                get(/databases/$(database)/documents/organisations/$(orgId)).data.adminEmail == request.auth.token.email
+                get(/databases/$(database)/documents/organisations/$(orgId)).data.adminEmail is string &&
+                get(/databases/$(database)/documents/organisations/$(orgId)).data.adminEmail.lower() == request.auth.token.email.lower()
+              ) ||
+              (
+                request.auth.token.email is string &&
+                'adminEmails' in get(/databases/$(database)/documents/organisations/$(orgId)).data &&
+                get(/databases/$(database)/documents/organisations/$(orgId)).data.adminEmails is list &&
+                request.auth.token.email.lower() in get(/databases/$(database)/documents/organisations/$(orgId)).data.adminEmails
               )
             )
           )
@@ -112,7 +131,7 @@ service cloud.firestore {
           'orgId', 'name', 'orgType', 'city', 'contactName', 'adminUid', 'planTier', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'orgId', 'name', 'orgType', 'city', 'contactName', 'adminUid', 'adminEmail', 'planTier', 'createdAt', 'updatedAt'
+          'orgId', 'name', 'orgType', 'city', 'contactName', 'adminUid', 'adminEmail', 'adminEmails', 'planTier', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.orgId) && data.orgId.size() <= 64 &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
@@ -121,6 +140,11 @@ service cloud.firestore {
         data.contactName is string && data.contactName.size() >= 2 && data.contactName.size() <= 80 &&
         data.adminUid is string && data.adminUid.size() <= 128 &&
         (!('adminEmail' in data) || (data.adminEmail is string && data.adminEmail.size() <= 120)) &&
+        (!('adminEmails' in data) || (
+          data.adminEmails is list &&
+          data.adminEmails.size() <= 25 &&
+          (data.adminEmails.size() == 0 || (data.adminEmails[0] is string && data.adminEmails[0].size() <= 120))
+        )) &&
         data.planTier in ['pilot', 'society_annual', 'school_campus', 'dealer_pack'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -131,12 +155,18 @@ service cloud.firestore {
           'emailKey', 'email', 'accountRole', 'orgId', 'assignedByUid', 'note', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'emailKey', 'email', 'accountRole', 'orgId', 'assignedByUid', 'note', 'updatedAt'
+          'emailKey', 'email', 'accountRole', 'orgId', 'managedOrgIds', 'personaOverride', 'assignedByUid', 'note', 'updatedAt'
         ]) &&
         isValidId(data.emailKey) && data.emailKey.size() >= 3 && data.emailKey.size() <= 128 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
         data.accountRole in ['owner', 'org_admin'] &&
         data.orgId is string && data.orgId.size() <= 64 &&
+        (!('managedOrgIds' in data) || (
+          data.managedOrgIds is list &&
+          data.managedOrgIds.size() <= 20 &&
+          (data.managedOrgIds.size() == 0 || (data.managedOrgIds[0] is string && data.managedOrgIds[0].size() <= 64))
+        )) &&
+        (!('personaOverride' in data) || data.personaOverride in ['auto', 'single_owner', 'family_owner']) &&
         isValidId(data.assignedByUid) &&
         data.note is string && data.note.size() <= 160 &&
         data.updatedAt is timestamp;
@@ -432,10 +462,10 @@ service cloud.firestore {
     // Super-Admin-managed email-to-role assignments (Owner vs B2B Organisation Admin)
     match /roleAssignments/{emailKey} {
       allow get: if isValidId(emailKey) && isVerified() && (
-        isAdmin() || existing().email == request.auth.token.email
+        isAdmin() || (request.auth.token.email is string && existing().email.lower() == request.auth.token.email.lower())
       );
       allow list: if isVerified() && (
-        isAdmin() || resource.data.email == request.auth.token.email
+        isAdmin() || (request.auth.token.email is string && resource.data.email.lower() == request.auth.token.email.lower())
       );
       allow create: if isValidId(emailKey) &&
         isAdmin() &&
@@ -450,7 +480,7 @@ service cloud.firestore {
         incoming().email == existing().email &&
         incoming().assignedByUid == request.auth.uid &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['accountRole', 'orgId', 'assignedByUid', 'note', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['accountRole', 'orgId', 'managedOrgIds', 'personaOverride', 'assignedByUid', 'note', 'updatedAt']);
       allow delete: if isValidId(emailKey) && isAdmin();
     }
 
@@ -470,7 +500,8 @@ service cloud.firestore {
           (
             isOwner(userId) &&
             incoming().accountRole == 'org_admin' &&
-            incoming().email == request.auth.token.email &&
+            request.auth.token.email is string &&
+            incoming().email.lower() == request.auth.token.email.lower() &&
             (
               isPreAssignedSchoolAdmin(incoming().orgId) ||
               hasAssignedOrgRole('org_admin', incoming().orgId)
@@ -512,14 +543,36 @@ service cloud.firestore {
         (
           isVerified() && (
             existing().adminUid == request.auth.uid ||
-            ('adminEmail' in existing() && existing().adminEmail == request.auth.token.email)
+            (
+              request.auth.token.email is string &&
+              'adminEmail' in existing() &&
+              existing().adminEmail is string &&
+              existing().adminEmail.lower() == request.auth.token.email.lower()
+            ) ||
+            (
+              request.auth.token.email is string &&
+              'adminEmails' in existing() &&
+              existing().adminEmails is list &&
+              request.auth.token.email.lower() in existing().adminEmails
+            )
           )
         )
       );
       allow list: if isVerified() && (
         isAdmin() ||
         resource.data.adminUid == request.auth.uid ||
-        ('adminEmail' in resource.data && resource.data.adminEmail == request.auth.token.email)
+        (
+          request.auth.token.email is string &&
+          'adminEmail' in resource.data &&
+          resource.data.adminEmail is string &&
+          resource.data.adminEmail.lower() == request.auth.token.email.lower()
+        ) ||
+        (
+          request.auth.token.email is string &&
+          'adminEmails' in resource.data &&
+          resource.data.adminEmails is list &&
+          request.auth.token.email.lower() in resource.data.adminEmails
+        )
       );
       allow create: if isValidId(orgId) &&
         isAdmin() &&
@@ -696,10 +749,11 @@ service cloud.firestore {
             incoming().status == existing().status &&
             incoming().diff(existing()).affectedKeys().hasOnly(['unitAlias', 'reminderSentCount', 'lastReminderAt', 'updatedAt'])
           ) ||
-          // Action 2: Owner activating an org tag syncs status atomically
+          // Action 2: Owner activating or updating an org tag syncs status atomically
           (
             getAfter(/databases/$(database)/documents/publicTags/$(publicToken)).data.ownerId == request.auth.uid &&
             incoming().status in ['active', 'paused', 'lost_mode', 'grace'] &&
+            incoming().status == getAfter(/databases/$(database)/documents/publicTags/$(publicToken)).data.status &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )
         );
@@ -747,14 +801,19 @@ service cloud.firestore {
         incoming().sessionId == sessionId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        incoming().status in ['whatsapp_sent', 'sos_dispatched'] &&
         incoming().ownerQuickReply == '' &&
         incoming().claimedByGuardian == '' &&
         incoming().smsFallbackTriggered == false &&
         incoming().blockKey == incoming().publicToken + '_' + incoming().finderFingerprint &&
         exists(/databases/$(database)/documents/publicTags/$(incoming().publicToken)) &&
         get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.ownerId == incoming().ownerId &&
+        get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.tagCode == incoming().tagCode &&
+        get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.category == incoming().category &&
         get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.status in ['active', 'lost_mode', 'grace'] &&
+        (
+          (incoming().category == 'child' && incoming().channel == 'child_sos' && incoming().status == 'sos_dispatched') ||
+          (incoming().category == 'vehicle' && incoming().channel in ['message', 'masked_call'] && incoming().status == 'whatsapp_sent')
+        ) &&
         !exists(/databases/$(database)/documents/blockRules/$(incoming().blockKey)) &&
         !exists(/databases/$(database)/documents/blockRules/$('global_' + incoming().finderFingerprint));
       allow update: if isValidId(sessionId) &&
@@ -778,6 +837,7 @@ service cloud.firestore {
           (
             existing().status == 'whatsapp_sent' &&
             existing().smsFallbackTriggered == false &&
+            request.time >= existing().createdAt + duration.value(60, 's') &&
             incoming().status == 'sms_fallback_sent' &&
             incoming().smsFallbackTriggered == true &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'smsFallbackTriggered', 'updatedAt'])
@@ -795,7 +855,12 @@ service cloud.firestore {
         incoming().sessionId == sessionId &&
         incoming().updatedAt == request.time &&
         incoming().status in ['whatsapp_sent', 'sos_dispatched'] &&
-        existsAfter(/databases/$(database)/documents/alertSessions/$(sessionId));
+        incoming().ownerQuickReply == '' &&
+        incoming().claimedByLabel == '' &&
+        incoming().smsFallbackTriggered == false &&
+        existsAfter(/databases/$(database)/documents/alertSessions/$(sessionId)) &&
+        getAfter(/databases/$(database)/documents/alertSessions/$(sessionId)).data.ownerId == incoming().ownerId &&
+        getAfter(/databases/$(database)/documents/alertSessions/$(sessionId)).data.status == incoming().status;
       allow update: if isValidId(sessionId) &&
         isValidAlertStatus(incoming()) &&
         incoming().sessionId == existing().sessionId &&
@@ -815,6 +880,8 @@ service cloud.firestore {
             existing().smsFallbackTriggered == false &&
             incoming().status == 'sms_fallback_sent' &&
             incoming().smsFallbackTriggered == true &&
+            getAfter(/databases/$(database)/documents/alertSessions/$(sessionId)).data.status == 'sms_fallback_sent' &&
+            getAfter(/databases/$(database)/documents/alertSessions/$(sessionId)).data.smsFallbackTriggered == true &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'smsFallbackTriggered', 'updatedAt'])
           )
         );
@@ -831,14 +898,26 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/publicTags/$(incoming().publicToken)) &&
         get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.ownerId == incoming().ownerId &&
+        get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.status in ['active', 'lost_mode', 'grace'] &&
         (
-          (incoming().channel == 'otp' && incoming().sessionId == '') ||
+          (
+            incoming().channel == 'otp' &&
+            incoming().sessionId == '' &&
+            incoming().recipientLabel == 'Finder Mobile (OTP Verification)' &&
+            incoming().deliveryState == 'sent' &&
+            incoming().summary.matches('^6-digit OTP [0-9]{6} issued to verify .*')
+          ) ||
           (
             incoming().channel in ['whatsapp', 'sms_fallback', 'masked_call', 'child_sos'] &&
             isValidId(incoming().sessionId) &&
             incoming().sessionId.size() >= 6 &&
             existsAfter(/databases/$(database)/documents/alertSessions/$(incoming().sessionId)) &&
-            getAfter(/databases/$(database)/documents/alertSessions/$(incoming().sessionId)).data.publicToken == incoming().publicToken
+            getAfter(/databases/$(database)/documents/alertSessions/$(incoming().sessionId)).data.publicToken == incoming().publicToken &&
+            getAfter(/databases/$(database)/documents/alertSessions/$(incoming().sessionId)).data.ownerId == incoming().ownerId &&
+            (
+              incoming().channel != 'sms_fallback' ||
+              getAfter(/databases/$(database)/documents/alertSessions/$(incoming().sessionId)).data.status == 'sms_fallback_sent'
+            )
           )
         );
       allow update, delete: if isValidId(commId) && isAdmin();

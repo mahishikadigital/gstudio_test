@@ -29,6 +29,7 @@
         "contactName": { "type": "string", "minLength": 2, "maxLength": 80 },
         "adminUid": { "type": "string", "maxLength": 128 },
         "adminEmail": { "type": "string", "maxLength": 120 },
+        "adminEmails": { "type": "array", "description": "Optional list of lowercase admin email addresses authorized for this organisation (max 25)." },
         "planTier": { "type": "string", "enum": ["pilot", "society_annual", "school_campus", "dealer_pack"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -280,6 +281,8 @@
         "email": { "type": "string", "format": "email", "maxLength": 120 },
         "accountRole": { "type": "string", "enum": ["owner", "org_admin"] },
         "orgId": { "type": "string", "maxLength": 64 },
+        "managedOrgIds": { "type": "array", "description": "Optional list of organisation IDs this user administers alongside their locked personal account (max 20)." },
+        "personaOverride": { "type": "string", "enum": ["auto", "single_owner", "family_owner"] },
         "assignedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "note": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }

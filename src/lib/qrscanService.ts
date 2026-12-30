@@ -2,6 +2,8 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -9,9 +11,13 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -31,6 +37,7 @@ import type {
   OrgRosterEntry,
   OrgType,
   PaymentMethod,
+  PersonaOverride,
   PlanTier,
   PrivateTag,
   PublicTag,
@@ -81,11 +88,36 @@ export function generatePin(): string {
   return String(100000 + (bytes[0] % 900000));
 }
 
-export function generateTagCode(category: TagCategory): string {
+export function generateTagCode(category: TagCategory, digits = 4): string {
   const bytes = new Uint32Array(1);
   crypto.getRandomValues(bytes);
-  const num = 1000 + (bytes[0] % 9000);
+  const min = digits === 5 ? 10000 : 1000;
+  const span = digits === 5 ? 90000 : 9000;
+  const num = min + (bytes[0] % span);
   return category === 'vehicle' ? `QRS-V${num}` : `QRS-C${num}`;
+}
+
+async function allocateUniqueTagCode(
+  category: TagCategory,
+  reserved: Set<string>,
+): Promise<string> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate = generateTagCode(category, attempt < 5 ? 4 : 5);
+    if (reserved.has(candidate)) continue;
+    try {
+      const existing = await getDoc(doc(db, 'tagCodes', candidate));
+      if (!existing.exists()) {
+        reserved.add(candidate);
+        return candidate;
+      }
+    } catch {
+      reserved.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = generateTagCode(category, 5);
+  reserved.add(fallback);
+  return fallback;
 }
 
 export function generateMaskedBridgeNumber(): string {
@@ -174,8 +206,13 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
         );
         if (!raSnap.empty) {
           const ra = raSnap.docs[0].data() as RoleAssignment;
-          assignedRole = ra.accountRole;
-          assignedOrgId = ra.accountRole === 'org_admin' ? ra.orgId || '' : '';
+          const multiOrgs = Array.isArray(ra.managedOrgIds)
+            ? ra.managedOrgIds.filter(Boolean)
+            : ra.orgId
+              ? [ra.orgId]
+              : [];
+          assignedRole = multiOrgs.length > 0 || ra.accountRole === 'org_admin' ? 'org_admin' : 'owner';
+          assignedOrgId = assignedRole === 'org_admin' ? multiOrgs[0] || ra.orgId || '' : '';
         }
       } catch {
         // Non-fatal if no assignment exists yet
@@ -259,14 +296,26 @@ export async function updateUserProfileSettings(
 export async function ensureDefaultRoleBindings(adminUid: string): Promise<void> {
   const ts = serverTimestamp();
   try {
-    // 1. Ensure NPS Indiranagar school has pintu.collegedunia@gmail.com bound as B2B adminEmail
+    // 1. Ensure NPS Indiranagar school has pintu.collegedunia@gmail.com bound as B2B adminEmail & adminEmails
     const npsRef = doc(db, 'organisations', DEFAULT_B2B_SCHOOL_ORG_ID);
     const npsSnap = await getDoc(npsRef);
     if (npsSnap.exists()) {
       const npsData = npsSnap.data() as Organisation;
-      if (!npsData.adminEmail) {
+      const existingEmails = Array.isArray(npsData.adminEmails)
+        ? npsData.adminEmails.map((e) => e.trim().toLowerCase()).filter(Boolean)
+        : [];
+      if (!npsData.adminEmail || !existingEmails.includes(DEFAULT_B2B_SCHOOL_EMAIL)) {
+        const merged = Array.from(
+          new Set(
+            [
+              ...existingEmails,
+              (npsData.adminEmail || DEFAULT_B2B_SCHOOL_EMAIL).trim().toLowerCase(),
+            ].filter(Boolean),
+          ),
+        ).slice(0, 25);
         await updateDoc(npsRef, {
-          adminEmail: DEFAULT_B2B_SCHOOL_EMAIL,
+          adminEmail: npsData.adminEmail || DEFAULT_B2B_SCHOOL_EMAIL,
+          adminEmails: merged,
           updatedAt: ts,
         });
       }
@@ -277,18 +326,24 @@ export async function ensureDefaultRoleBindings(adminUid: string): Promise<void>
       email: string;
       accountRole: 'owner' | 'org_admin';
       orgId: string;
+      managedOrgIds: string[];
+      personaOverride: PersonaOverride;
       note: string;
     }[] = [
       {
         email: DEFAULT_B2B_SCHOOL_EMAIL,
         accountRole: 'org_admin',
         orgId: DEFAULT_B2B_SCHOOL_ORG_ID,
+        managedOrgIds: [DEFAULT_B2B_SCHOOL_ORG_ID],
+        personaOverride: 'auto',
         note: 'B2B School Access (NPS Indiranagar)',
       },
       {
         email: DEFAULT_OWNER_EMAIL,
         accountRole: 'owner',
         orgId: '',
+        managedOrgIds: [],
+        personaOverride: 'auto',
         note: 'Single Family Owner Account',
       },
     ];
@@ -303,6 +358,8 @@ export async function ensureDefaultRoleBindings(adminUid: string): Promise<void>
           email: def.email,
           accountRole: def.accountRole,
           orgId: def.orgId,
+          managedOrgIds: def.managedOrgIds,
+          personaOverride: def.personaOverride,
           assignedByUid: adminUid,
           note: def.note,
           updatedAt: ts,
@@ -1075,73 +1132,6 @@ export async function activateUnclaimedTag(params: {
   }
 }
 
-export async function createPersonalTag(params: {
-  uid: string;
-  category: TagCategory;
-  privateLabel: string;
-  displayTitle: string;
-  fullPlateNumber: string;
-  showPlateLast4: boolean;
-  ownerPhone: string;
-}): Promise<string> {
-  const token = generatePublicToken(10);
-  const tagCode = generateTagCode(params.category);
-  const pin = generatePin();
-  const batch = writeBatch(db);
-  const ts = serverTimestamp();
-
-  const last4 =
-    params.category === 'vehicle' && params.showPlateLast4
-      ? params.fullPlateNumber.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase()
-      : '';
-
-  const safePublicTitle =
-    params.category === 'child'
-      ? 'Verified Child Safety Tag'
-      : clampStr(params.displayTitle || 'Registered Vehicle', 80);
-
-  batch.set(doc(db, 'publicTags', token), {
-    publicToken: token,
-    tagCode,
-    category: params.category,
-    status: 'active',
-    ownerId: params.uid,
-    orgId: '',
-    batchId: 'd2c_direct',
-    displayTitle: safePublicTitle,
-    vehiclePlateLast4: last4,
-    lostModeNote: '',
-    quietHoursActive: false,
-    hasVerifiedGuardians: true,
-    renewalExpiresAt: addDaysIso(365),
-    updatedAt: ts,
-  });
-
-  batch.set(doc(db, 'tagPrivate', token), {
-    publicToken: token,
-    ownerId: params.uid,
-    orgId: '',
-    activationPin: pin,
-    privateLabel: clampStr(params.privateLabel || safePublicTitle, 80),
-    fullPlateNumber: params.category === 'vehicle' ? clampStr(params.fullPlateNumber, 24) : '',
-    ownerPhone: clampStr(params.ownerPhone || '+91 98450 22190', 24),
-    quietHoursEnabled: params.category === 'vehicle',
-    quietHoursStart: '22:30',
-    quietHoursEnd: '06:30',
-    showPlateLast4: params.category === 'vehicle' ? params.showPlateLast4 : false,
-    unitAlias: '',
-    createdAt: ts,
-    updatedAt: ts,
-  });
-
-  try {
-    await batch.commit();
-    return token;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `publicTags/${token}`);
-  }
-}
-
 export async function updateTagConfiguration(params: {
   publicTag: PublicTag;
   privateTag: PrivateTag;
@@ -1436,17 +1426,29 @@ export async function createPartnerOrganisation(params: {
       contactName: clampStr(params.contactName, 80),
       adminUid: params.adminUid,
       adminEmail: normalizedAdminEmail,
+      adminEmails: normalizedAdminEmail ? [normalizedAdminEmail] : [],
       planTier: params.planTier,
       createdAt: ts,
       updatedAt: ts,
     });
     if (normalizedAdminEmail && !isSuperAdminEmail(normalizedAdminEmail)) {
       const key = emailToKey(normalizedAdminEmail);
-      batch.set(doc(db, 'roleAssignments', key), {
+      const raRef = doc(db, 'roleAssignments', key);
+      const existingRa = await getDoc(raRef);
+      const prevOrgs = existingRa.exists()
+        ? resolveOrgsFromAssignment(existingRa.data() as RoleAssignment)
+        : [];
+      const nextOrgs = Array.from(new Set([...prevOrgs, orgId])).slice(0, 20);
+      const prevOverride: PersonaOverride = existingRa.exists()
+        ? ((existingRa.data() as RoleAssignment).personaOverride || 'auto')
+        : 'auto';
+      batch.set(raRef, {
         emailKey: key,
         email: normalizedAdminEmail,
         accountRole: 'org_admin',
-        orgId,
+        orgId: nextOrgs[0] || orgId,
+        managedOrgIds: nextOrgs,
+        personaOverride: prevOverride,
         assignedByUid: params.adminUid,
         note: clampStr(`Assigned B2B admin for ${params.name}`, 160),
         updatedAt: ts,
@@ -1481,6 +1483,181 @@ export async function fetchRoleAssignments(): Promise<RoleAssignment[]> {
   }
 }
 
+function resolveOrgsFromAssignment(ra: Partial<RoleAssignment> | undefined): string[] {
+  if (!ra) return [];
+  const raw: string[] = [];
+  if (Array.isArray(ra.managedOrgIds)) {
+    for (const id of ra.managedOrgIds) {
+      if (typeof id === 'string' && id.trim()) raw.push(id.trim());
+    }
+  }
+  if (ra.orgId && ra.orgId.trim()) raw.push(ra.orgId.trim());
+  return Array.from(new Set(raw)).slice(0, 20);
+}
+
+export function resolveOrgAdminEmails(org: Organisation): string[] {
+  const raw: string[] = [];
+  if (Array.isArray(org.adminEmails)) {
+    for (const em of org.adminEmails) {
+      if (typeof em === 'string' && em.trim()) raw.push(em.trim().toLowerCase());
+    }
+  }
+  if (org.adminEmail && org.adminEmail.trim()) {
+    raw.push(org.adminEmail.trim().toLowerCase());
+  }
+  return Array.from(new Set(raw)).slice(0, 25);
+}
+
+export function resolveUserManagedOrgIds(
+  email: string,
+  profile: UserProfile | undefined,
+  assignment: RoleAssignment | undefined,
+  organisations: Organisation[],
+): string[] {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || isSuperAdminEmail(cleanEmail)) return [];
+  const ids = new Set<string>();
+  const validOrgIds = new Set(organisations.map((o) => o.orgId));
+
+  // If explicit roleAssignment exists with managedOrgIds array, treat it as source of truth
+  // together with any organisations explicitly listing this user's email.
+  if (assignment) {
+    for (const id of resolveOrgsFromAssignment(assignment)) {
+      if (validOrgIds.size === 0 || validOrgIds.has(id)) ids.add(id);
+    }
+  } else if (profile?.accountRole === 'org_admin' && profile.orgId) {
+    if (validOrgIds.size === 0 || validOrgIds.has(profile.orgId)) ids.add(profile.orgId);
+  }
+
+  for (const org of organisations) {
+    const emails = resolveOrgAdminEmails(org);
+    if (emails.includes(cleanEmail)) {
+      ids.add(org.orgId);
+    } else if (profile?.uid && org.adminUid === profile.uid && !isSuperAdminEmail(cleanEmail)) {
+      // Only honor adminUid match when email isn't explicitly removed via roleAssignment
+      if (!assignment || assignment.accountRole === 'org_admin') {
+        ids.add(org.orgId);
+      }
+    }
+  }
+
+  return Array.from(ids).slice(0, 20);
+}
+
+export async function fetchUserRoleAssignmentByEmail(
+  email: string,
+): Promise<RoleAssignment | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return null;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'roleAssignments'), where('email', '==', normalized), limit(1)),
+    );
+    if (snap.empty) return null;
+    return snap.docs[0].data() as RoleAssignment;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateUserPersonaAndB2bAccess(params: {
+  adminUid: string;
+  targetEmail: string;
+  targetUid?: string;
+  managedOrgIds: string[];
+  personaOverride: PersonaOverride;
+  note?: string;
+  allOrganisations: Organisation[];
+  previousOrgIds?: string[];
+}): Promise<void> {
+  const email = clampStr(params.targetEmail.trim().toLowerCase(), 120);
+  if (!email || !email.includes('@')) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (isSuperAdminEmail(email)) {
+    throw new Error('Super Admin role is permanently locked to mahishika.digital@gmail.com.');
+  }
+
+  const emailKey = emailToKey(email);
+  const validOrgIds = new Set(params.allOrganisations.map((o) => o.orgId));
+  const nextOrgIds = Array.from(
+    new Set(params.managedOrgIds.map((id) => id.trim()).filter((id) => id && validOrgIds.has(id))),
+  ).slice(0, 20);
+  const prevOrgIdSet = new Set(
+    (params.previousOrgIds || []).map((id) => id.trim()).filter((id) => id && validOrgIds.has(id)),
+  );
+  const nextOrgIdSet = new Set(nextOrgIds);
+
+  const nextAccountRole: 'owner' | 'org_admin' = nextOrgIds.length > 0 ? 'org_admin' : 'owner';
+  const primaryOrgId = nextOrgIds[0] || '';
+  const ts = serverTimestamp();
+  const batch = writeBatch(db);
+
+  batch.set(doc(db, 'roleAssignments', emailKey), {
+    emailKey,
+    email,
+    accountRole: nextAccountRole,
+    orgId: primaryOrgId,
+    managedOrgIds: nextOrgIds,
+    personaOverride: params.personaOverride,
+    assignedByUid: params.adminUid,
+    note: clampStr(
+      params.note ??
+        (nextOrgIds.length > 0
+          ? `Personal access locked · B2B Admin (${nextOrgIds.length} org${nextOrgIds.length === 1 ? '' : 's'})`
+          : 'Personal Owner / Family Access (Locked)'),
+      160,
+    ),
+    updatedAt: ts,
+  });
+
+  if (params.targetUid) {
+    batch.update(doc(db, 'users', params.targetUid), {
+      accountRole: nextAccountRole,
+      orgId: primaryOrgId,
+      updatedAt: ts,
+    });
+  }
+
+  // Sync adminEmails + legacy adminEmail on every affected organisation
+  for (const org of params.allOrganisations) {
+    const existingEmails = resolveOrgAdminEmails(org);
+    const shouldBeAdmin = nextOrgIdSet.has(org.orgId);
+    const wasAdmin = existingEmails.includes(email) || prevOrgIdSet.has(org.orgId);
+
+    if (shouldBeAdmin && !existingEmails.includes(email)) {
+      const updatedEmails = Array.from(new Set([...existingEmails, email])).slice(0, 25);
+      const nextPrimaryEmail = org.adminEmail?.trim() ? org.adminEmail.trim().toLowerCase() : email;
+      batch.update(doc(db, 'organisations', org.orgId), {
+        adminEmail: clampStr(nextPrimaryEmail, 120),
+        adminEmails: updatedEmails,
+        ...(!org.adminEmail?.trim() && params.targetUid ? { adminUid: params.targetUid } : {}),
+        updatedAt: ts,
+      });
+    } else if (!shouldBeAdmin && (wasAdmin || (params.targetUid && org.adminUid === params.targetUid))) {
+      const remainingEmails = existingEmails.filter((em) => em !== email);
+      const legacyMatches =
+        org.adminEmail?.trim().toLowerCase() === email ||
+        Boolean(params.targetUid && org.adminUid === params.targetUid);
+      const nextPrimaryEmail = legacyMatches
+        ? remainingEmails[0] || ''
+        : (org.adminEmail || '').trim().toLowerCase();
+      batch.update(doc(db, 'organisations', org.orgId), {
+        adminEmail: clampStr(nextPrimaryEmail, 120),
+        adminEmails: remainingEmails,
+        ...(legacyMatches ? { adminUid: params.adminUid } : {}),
+        updatedAt: ts,
+      });
+    }
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `roleAssignments/${emailKey}`);
+  }
+}
+
 export async function assignUserRoleByAdmin(params: {
   adminUid: string;
   targetEmail: string;
@@ -1507,6 +1684,8 @@ export async function assignUserRoleByAdmin(params: {
     email,
     accountRole: params.accountRole,
     orgId: nextOrgId,
+    managedOrgIds: nextOrgId ? [nextOrgId] : [],
+    personaOverride: 'auto',
     assignedByUid: params.adminUid,
     note: clampStr(
       params.note ||
@@ -1525,19 +1704,40 @@ export async function assignUserRoleByAdmin(params: {
   }
 
   if (params.accountRole === 'org_admin' && nextOrgId) {
+    let nextEmails = [email];
+    try {
+      const orgSnap = await getDoc(doc(db, 'organisations', nextOrgId));
+      if (orgSnap.exists()) {
+        nextEmails = Array.from(
+          new Set([...resolveOrgAdminEmails(orgSnap.data() as Organisation), email]),
+        ).slice(0, 25);
+      }
+    } catch {
+      // Fall back to single email array
+    }
     batch.update(doc(db, 'organisations', nextOrgId), {
       adminEmail: email,
+      adminEmails: nextEmails,
       ...(params.targetUid ? { adminUid: params.targetUid } : {}),
       updatedAt: ts,
     });
-  } else if (params.previousOrgId) {
+  }
+
+  // Always revoke stale org access when moving a user from Org A -> Org B OR Org A -> Owner
+  if (params.previousOrgId && params.previousOrgId !== nextOrgId) {
     try {
       const prevSnap = await getDoc(doc(db, 'organisations', params.previousOrgId));
       if (prevSnap.exists()) {
         const prevOrg = prevSnap.data() as Organisation;
-        if (prevOrg.adminEmail?.toLowerCase() === email || prevOrg.adminUid === params.targetUid) {
+        const remaining = resolveOrgAdminEmails(prevOrg).filter((em) => em !== email);
+        if (
+          prevOrg.adminEmail?.toLowerCase() === email ||
+          remaining.length !== resolveOrgAdminEmails(prevOrg).length ||
+          (params.targetUid && prevOrg.adminUid === params.targetUid)
+        ) {
           batch.update(doc(db, 'organisations', params.previousOrgId), {
-            adminEmail: '',
+            adminEmail: remaining[0] || '',
+            adminEmails: remaining,
             adminUid: params.adminUid,
             updatedAt: ts,
           });
@@ -1555,9 +1755,32 @@ export async function assignUserRoleByAdmin(params: {
   }
 }
 
-export async function deleteRoleAssignmentByAdmin(emailKey: string): Promise<void> {
+export async function deleteRoleAssignmentByAdmin(
+  emailKey: string,
+  targetEmail?: string,
+  organisations?: Organisation[],
+  adminUid?: string,
+): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'roleAssignments', sanitizeId(emailKey, 128)));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'roleAssignments', sanitizeId(emailKey, 128)));
+    if (targetEmail && organisations && organisations.length > 0) {
+      const cleanEmail = targetEmail.trim().toLowerCase();
+      const ts = serverTimestamp();
+      for (const org of organisations) {
+        const existingEmails = resolveOrgAdminEmails(org);
+        if (existingEmails.includes(cleanEmail) || org.adminEmail?.toLowerCase() === cleanEmail) {
+          const remaining = existingEmails.filter((em) => em !== cleanEmail);
+          batch.update(doc(db, 'organisations', org.orgId), {
+            adminEmail: remaining[0] || '',
+            adminEmails: remaining,
+            ...(org.adminEmail?.toLowerCase() === cleanEmail && adminUid ? { adminUid } : {}),
+            updatedAt: ts,
+          });
+        }
+      }
+    }
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `roleAssignments/${emailKey}`);
   }
@@ -1602,9 +1825,10 @@ export async function generateNonSequentialTagBatch(params: {
     createdAt: ts,
   });
 
+  const reservedCodes = new Set<string>();
   for (let i = 1; i <= qty; i++) {
     const publicToken = generatePublicToken(10);
-    const tagCode = generateTagCode(params.category);
+    const tagCode = await allocateUniqueTagCode(params.category, reservedCodes);
     const activationPin = generatePin();
     const unitAlias = params.orgId
       ? clampStr(`${params.aliasPrefix || (params.category === 'vehicle' ? 'Unit' : 'Student')} ${String(i).padStart(2, '0')}`, 60)
@@ -1845,6 +2069,15 @@ export async function fetchOwnerGuardians(uid: string): Promise<Guardian[]> {
   }
 }
 
+export async function fetchAllGuardiansForAdmin(): Promise<Guardian[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'guardians'), limit(500)));
+    return snap.docs.map((d) => d.data() as Guardian);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'guardians');
+  }
+}
+
 export async function fetchAlertSessions(uid: string, isAdmin: boolean): Promise<AlertSession[]> {
   try {
     const q = isAdmin
@@ -1878,6 +2111,7 @@ export async function fetchOrganisations(
   isAdmin: boolean,
   userEmail?: string | null,
   assignedOrgId?: string,
+  assignedOrgIds?: string[],
 ): Promise<Organisation[]> {
   try {
     if (isAdmin) {
@@ -1896,6 +2130,13 @@ export async function fetchOrganisations(
         getDocs(
           query(collection(db, 'organisations'), where('adminEmail', '==', normalizedEmail), limit(20)),
         ),
+        getDocs(
+          query(
+            collection(db, 'organisations'),
+            where('adminEmails', 'array-contains', normalizedEmail),
+            limit(20),
+          ),
+        ),
       );
     }
 
@@ -1909,17 +2150,20 @@ export async function fetchOrganisations(
       }
     }
 
-    if (assignedOrgId && !byId.has(assignedOrgId)) {
-      try {
-        const directSnap = await getDoc(doc(db, 'organisations', assignedOrgId));
-        if (directSnap.exists()) {
-          const org = directSnap.data() as Organisation;
-          byId.set(org.orgId, org);
-        }
-      } catch {
-        // Ignore if user is not authorized for that orgId
-      }
-    }
+    const candidateIds = Array.from(
+      new Set([assignedOrgId, ...(assignedOrgIds || [])].filter((id): id is string => Boolean(id))),
+    );
+    await Promise.allSettled(
+      candidateIds
+        .filter((id) => !byId.has(id))
+        .map(async (id) => {
+          const directSnap = await getDoc(doc(db, 'organisations', id));
+          if (directSnap.exists()) {
+            const org = directSnap.data() as Organisation;
+            byId.set(org.orgId, org);
+          }
+        }),
+    );
 
     return Array.from(byId.values());
   } catch (error) {
@@ -2063,10 +2307,11 @@ export async function purchasePaidTagPack(params: {
   const ts = serverTimestamp();
 
   const issuedTags: IssuedPaidTagSummary[] = [];
+  const reservedCodes = new Set<string>();
 
   for (const cat of pack.categories) {
     const publicToken = generatePublicToken(10);
-    const tagCode = generateTagCode(cat);
+    const tagCode = await allocateUniqueTagCode(cat, reservedCodes);
     const activationPin = generatePin();
 
     batch.set(doc(db, 'publicTags', publicToken), {
@@ -2174,3 +2419,601 @@ export function downloadCsvFile(filename: string, headers: string[], rows: strin
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+
+// =============================================================================
+// SUPPORT TAG LOOKUP: SERVER-BACKED PAGINATION, COUNTS, EXPORT & BULK ACTIONS
+// =============================================================================
+
+export type TagLookupSortField =
+  | 'updatedAt'
+  | 'tagCode'
+  | 'status'
+  | 'renewalExpiresAt'
+  | 'category'
+  | 'orgId';
+
+export type TagLookupSortDir = 'asc' | 'desc';
+export type TagLookupSourceFilter = 'all' | 'retail' | 'b2b';
+export type TagLookupExpiryFilter = 'all' | 'expiring_30d' | 'overdue' | 'grace_or_expired';
+export type TagBulkAction = 'renew_1y' | 'extend_grace_30d' | 'pause' | 'revoke' | 'restore';
+
+export interface TagLookupFilters {
+  searchQuery?: string;
+  status?: TagStatus | 'all';
+  category?: TagCategory | 'all';
+  source?: TagLookupSourceFilter;
+  orgId?: string;
+  batchId?: string;
+  expiry?: TagLookupExpiryFilter;
+  sortField?: TagLookupSortField;
+  sortDir?: TagLookupSortDir;
+}
+
+export interface TagLookupCounts {
+  total: number;
+  active: number;
+  lostMode: number;
+  unactivated: number;
+  paused: number;
+  grace: number;
+  expired: number;
+  revoked: number;
+}
+
+export interface TagLookupSearchContext {
+  ownerSearchByUid?: Record<string, string>;
+  orgNameById?: Record<string, string>;
+  batchCodeById?: Record<string, string>;
+}
+
+export interface PaginatedTagLookupResult {
+  tags: PublicTag[];
+  privateMap: Record<string, PrivateTag>;
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+  usedFallback: boolean;
+  exactMatch: boolean;
+}
+
+export function getExpiryDaysDelta(isoDate?: string): number | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return null;
+  const target = new Date(`${isoDate.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(target.getTime())) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+function extendDateFromBaseIso(baseIso: string | undefined, days: number): string {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  let anchor = today;
+  if (baseIso && /^\d{4}-\d{2}-\d{2}/.test(baseIso)) {
+    const parsed = new Date(`${baseIso.slice(0, 10)}T00:00:00`);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > today.getTime()) {
+      anchor = parsed;
+    }
+  }
+  const next = new Date(anchor.getTime());
+  next.setDate(next.getDate() + days);
+  return next.toISOString().slice(0, 10);
+}
+
+export async function fetchTagLookupCounts(): Promise<TagLookupCounts> {
+  const colRef = collection(db, 'publicTags');
+  try {
+    const [
+      totalSnap,
+      activeSnap,
+      lostSnap,
+      unactSnap,
+      pausedSnap,
+      graceSnap,
+      expiredSnap,
+      revokedSnap,
+    ] = await Promise.all([
+      getCountFromServer(colRef),
+      getCountFromServer(query(colRef, where('status', '==', 'active'))),
+      getCountFromServer(query(colRef, where('status', '==', 'lost_mode'))),
+      getCountFromServer(query(colRef, where('status', '==', 'unactivated'))),
+      getCountFromServer(query(colRef, where('status', '==', 'paused'))),
+      getCountFromServer(query(colRef, where('status', '==', 'grace'))),
+      getCountFromServer(query(colRef, where('status', '==', 'expired'))),
+      getCountFromServer(query(colRef, where('status', '==', 'revoked'))),
+    ]);
+    return {
+      total: totalSnap.data().count,
+      active: activeSnap.data().count,
+      lostMode: lostSnap.data().count,
+      unactivated: unactSnap.data().count,
+      paused: pausedSnap.data().count,
+      grace: graceSnap.data().count,
+      expired: expiredSnap.data().count,
+      revoked: revokedSnap.data().count,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'publicTags');
+  }
+}
+
+export async function fetchSinglePrivateTag(publicToken: string): Promise<PrivateTag | null> {
+  const clean = sanitizeId(publicToken, 40);
+  if (!clean) return null;
+  try {
+    const snap = await getDoc(doc(db, 'tagPrivate', clean));
+    return snap.exists() ? (snap.data() as PrivateTag) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `tagPrivate/${clean}`);
+  }
+}
+
+export async function fetchPrivateTagsForTokens(
+  tokens: string[],
+): Promise<Record<string, PrivateTag>> {
+  const unique = Array.from(new Set(tokens.filter((t) => Boolean(t))));
+  const result: Record<string, PrivateTag> = {};
+  if (unique.length === 0) return result;
+
+  const CHUNK_SIZE = 30;
+  const chunks: string[][] = [];
+  for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
+    chunks.push(unique.slice(i, i + CHUNK_SIZE));
+  }
+
+  try {
+    const snaps = await Promise.all(
+      chunks.map((chunk) =>
+        getDocs(query(collection(db, 'tagPrivate'), where(documentId(), 'in', chunk))),
+      ),
+    );
+    snaps.forEach((snap) => {
+      snap.docs.forEach((d) => {
+        const data = d.data() as PrivateTag;
+        result[data.publicToken || d.id] = data;
+      });
+    });
+    return result;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'tagPrivate');
+  }
+}
+
+function tagMatchesFilters(
+  tag: PublicTag,
+  priv: PrivateTag | undefined,
+  filters: TagLookupFilters,
+  ctx?: TagLookupSearchContext,
+): boolean {
+  if (filters.status && filters.status !== 'all' && tag.status !== filters.status) return false;
+  if (filters.category && filters.category !== 'all' && tag.category !== filters.category) {
+    return false;
+  }
+  if (filters.source === 'retail' && Boolean(tag.orgId)) return false;
+  if (filters.source === 'b2b' && !tag.orgId) return false;
+  if (filters.orgId && filters.orgId !== 'all' && tag.orgId !== filters.orgId) return false;
+  if (filters.batchId && filters.batchId !== 'all' && tag.batchId !== filters.batchId) {
+    return false;
+  }
+
+  if (filters.expiry && filters.expiry !== 'all') {
+    const delta = getExpiryDaysDelta(tag.renewalExpiresAt);
+    if (filters.expiry === 'expiring_30d') {
+      if (delta === null || delta < 0 || delta > 30) return false;
+    } else if (filters.expiry === 'overdue') {
+      if (delta === null || delta >= 0) return false;
+    } else if (filters.expiry === 'grace_or_expired') {
+      if (tag.status !== 'grace' && tag.status !== 'expired') return false;
+    }
+  }
+
+  const rawQ = (filters.searchQuery || '').trim().toLowerCase();
+  if (rawQ) {
+    const ownerText = (tag.ownerId && ctx?.ownerSearchByUid?.[tag.ownerId]) || '';
+    const orgText = (tag.orgId && ctx?.orgNameById?.[tag.orgId]) || '';
+    const batchText = (tag.batchId && ctx?.batchCodeById?.[tag.batchId]) || '';
+    const haystack = [
+      tag.tagCode,
+      tag.publicToken,
+      tag.displayTitle,
+      tag.status,
+      tag.category,
+      tag.batchId,
+      tag.orgId,
+      tag.vehiclePlateLast4,
+      ownerText,
+      orgText,
+      batchText,
+      priv?.privateLabel || '',
+      priv?.fullPlateNumber || '',
+      priv?.unitAlias || '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!haystack.includes(rawQ)) return false;
+  }
+
+  return true;
+}
+
+function comparePublicTags(
+  a: PublicTag,
+  b: PublicTag,
+  sortField: TagLookupSortField,
+  sortDir: TagLookupSortDir,
+): number {
+  const dir = sortDir === 'asc' ? 1 : -1;
+  if (sortField === 'updatedAt') {
+    const am = a.updatedAt?.toMillis() ?? 0;
+    const bm = b.updatedAt?.toMillis() ?? 0;
+    if (am !== bm) return (am - bm) * dir;
+  } else {
+    const av = String(a[sortField] ?? '').toLowerCase();
+    const bv = String(b[sortField] ?? '').toLowerCase();
+    if (av !== bv) return av.localeCompare(bv) * dir;
+  }
+  return a.publicToken.localeCompare(b.publicToken) * dir;
+}
+
+function isMissingIndexError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return msg.includes('requires an index') || msg.includes('failed-precondition') || msg.includes('index');
+}
+
+export async function fetchPaginatedPublicTags(params: {
+  pageSize: number;
+  filters: TagLookupFilters;
+  cursorDoc?: QueryDocumentSnapshot<DocumentData> | null;
+  searchContext?: TagLookupSearchContext;
+}): Promise<PaginatedTagLookupResult> {
+  const pageSize = Math.max(1, Math.min(100, Math.floor(params.pageSize)));
+  const filters = params.filters;
+  const sortField: TagLookupSortField = filters.sortField || 'updatedAt';
+  const sortDir: TagLookupSortDir = filters.sortDir || 'desc';
+  const rawSearch = (filters.searchQuery || '').trim();
+
+  // Fast exact-lookup path for Tag Code (QRS-...) or direct Public Token on first page
+  if (rawSearch && !params.cursorDoc) {
+    const normalizedCode = normalizeTagCodeInput(rawSearch);
+    const looksExactCode = /^QRS-[VC][0-9A-Z]{3,16}$/.test(normalizedCode);
+    const looksExactToken = /^[a-zA-Z0-9_\-]{8,40}$/.test(rawSearch) && !rawSearch.includes(' ');
+
+    if (looksExactCode) {
+      const exactByCode = await fetchPublicTagByCode(normalizedCode);
+      if (exactByCode) {
+        const privMap = await fetchPrivateTagsForTokens([exactByCode.publicToken]);
+        const matched = tagMatchesFilters(
+          exactByCode,
+          privMap[exactByCode.publicToken],
+          { ...filters, searchQuery: '' },
+          params.searchContext,
+        );
+        return {
+          tags: matched ? [exactByCode] : [],
+          privateMap: privMap,
+          lastDoc: null,
+          hasMore: false,
+          usedFallback: false,
+          exactMatch: true,
+        };
+      }
+    } else if (looksExactToken && rawSearch.startsWith('qr')) {
+      const exactByToken = await fetchPublicTagByToken(rawSearch);
+      if (exactByToken) {
+        const privMap = await fetchPrivateTagsForTokens([exactByToken.publicToken]);
+        const matched = tagMatchesFilters(
+          exactByToken,
+          privMap[exactByToken.publicToken],
+          { ...filters, searchQuery: '' },
+          params.searchContext,
+        );
+        return {
+          tags: matched ? [exactByToken] : [],
+          privateMap: privMap,
+          lastDoc: null,
+          hasMore: false,
+          usedFallback: false,
+          exactMatch: true,
+        };
+      }
+    }
+  }
+
+  const hasClientOnlyFilters =
+    Boolean(rawSearch) ||
+    filters.source === 'b2b' ||
+    (filters.expiry && filters.expiry !== 'all');
+
+  const equalityConstraints: QueryConstraint[] = [];
+  if (filters.status && filters.status !== 'all') {
+    equalityConstraints.push(where('status', '==', filters.status));
+  }
+  if (filters.category && filters.category !== 'all') {
+    equalityConstraints.push(where('category', '==', filters.category));
+  }
+  if (filters.source === 'retail') {
+    equalityConstraints.push(where('orgId', '==', ''));
+  }
+  if (filters.orgId && filters.orgId !== 'all') {
+    equalityConstraints.push(where('orgId', '==', filters.orgId));
+  }
+  if (filters.batchId && filters.batchId !== 'all') {
+    equalityConstraints.push(where('batchId', '==', filters.batchId));
+  }
+
+  // Primary pure Firestore cursor query when no client-only filter is active
+  if (!hasClientOnlyFilters) {
+    try {
+      const constraints: QueryConstraint[] = [
+        ...equalityConstraints,
+        orderBy(sortField, sortDir),
+        orderBy(documentId(), sortDir),
+      ];
+      if (params.cursorDoc) constraints.push(startAfter(params.cursorDoc));
+      constraints.push(limit(pageSize + 1));
+
+      const snap = await getDocs(query(collection(db, 'publicTags'), ...constraints));
+      const hasMore = snap.docs.length > pageSize;
+      const sliceDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+      const tags = sliceDocs.map((d) => d.data() as PublicTag);
+      const privateMap = await fetchPrivateTagsForTokens(tags.map((t) => t.publicToken));
+
+      return {
+        tags,
+        privateMap,
+        lastDoc: sliceDocs.length > 0 ? sliceDocs[sliceDocs.length - 1] : null,
+        hasMore,
+        usedFallback: false,
+        exactMatch: false,
+      };
+    } catch (error) {
+      if (!isMissingIndexError(error)) {
+        handleFirestoreError(error, OperationType.LIST, 'publicTags');
+      }
+      // Fall through cleanly to single-field indexed cursor scan
+    }
+  }
+
+  // Graceful fallback / multi-filter bounded cursor scan (uses always-indexed documentId order)
+  const MAX_SCAN_DOCS = 500;
+  const BATCH_FETCH = Math.min(100, Math.max(pageSize * 2, 50));
+  const collectedTags: PublicTag[] = [];
+  const collectedPrivateMap: Record<string, PrivateTag> = {};
+  let scanCursor: QueryDocumentSnapshot<DocumentData> | null = params.cursorDoc || null;
+  let lastMatchedDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+  let scannedTotal = 0;
+  let reachedCollectionEnd = false;
+  let hasMoreMatches = false;
+
+  try {
+    while (collectedTags.length < pageSize + 1 && scannedTotal < MAX_SCAN_DOCS && !reachedCollectionEnd) {
+      const scanConstraints: QueryConstraint[] = [orderBy(documentId(), 'asc')];
+      if (scanCursor) scanConstraints.push(startAfter(scanCursor));
+      scanConstraints.push(limit(BATCH_FETCH));
+
+      const snap = await getDocs(query(collection(db, 'publicTags'), ...scanConstraints));
+      if (snap.empty) {
+        reachedCollectionEnd = true;
+        break;
+      }
+
+      scannedTotal += snap.docs.length;
+      const batchTags = snap.docs.map((d) => d.data() as PublicTag);
+      const batchPriv = rawSearch
+        ? await fetchPrivateTagsForTokens(batchTags.map((t) => t.publicToken))
+        : {};
+
+      for (let i = 0; i < snap.docs.length; i++) {
+        const docSnap = snap.docs[i];
+        const tag = batchTags[i];
+        scanCursor = docSnap;
+        if (tagMatchesFilters(tag, batchPriv[tag.publicToken], filters, params.searchContext)) {
+          if (collectedTags.length < pageSize) {
+            collectedTags.push(tag);
+            lastMatchedDoc = docSnap;
+            if (batchPriv[tag.publicToken]) {
+              collectedPrivateMap[tag.publicToken] = batchPriv[tag.publicToken];
+            }
+          } else {
+            hasMoreMatches = true;
+            break;
+          }
+        }
+      }
+
+      if (snap.docs.length < BATCH_FETCH) {
+        reachedCollectionEnd = true;
+      }
+      if (hasMoreMatches) break;
+    }
+
+    // Fetch missing private docs for matched rows if search wasn't active
+    const missingPrivTokens = collectedTags
+      .map((t) => t.publicToken)
+      .filter((tok) => !collectedPrivateMap[tok]);
+    if (missingPrivTokens.length > 0) {
+      const extraPriv = await fetchPrivateTagsForTokens(missingPrivTokens);
+      Object.assign(collectedPrivateMap, extraPriv);
+    }
+
+    collectedTags.sort((a, b) => comparePublicTags(a, b, sortField, sortDir));
+
+    return {
+      tags: collectedTags,
+      privateMap: collectedPrivateMap,
+      lastDoc: lastMatchedDoc,
+      hasMore: hasMoreMatches || (!reachedCollectionEnd && scannedTotal >= MAX_SCAN_DOCS),
+      usedFallback: true,
+      exactMatch: false,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'publicTags');
+  }
+}
+
+export async function fetchAllMatchingTagsForExport(params: {
+  filters: TagLookupFilters;
+  searchContext?: TagLookupSearchContext;
+  maxRows?: number;
+  onProgress?: (count: number) => void;
+  shouldCancel?: () => boolean;
+}): Promise<{
+  tags: PublicTag[];
+  privateMap: Record<string, PrivateTag>;
+  truncated: boolean;
+  cancelled: boolean;
+}> {
+  const maxRows = params.maxRows ?? 2000;
+  const allTags: PublicTag[] = [];
+  const allPrivateMap: Record<string, PrivateTag> = {};
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  let hasMore = true;
+  let truncated = false;
+  let cancelled = false;
+
+  while (hasMore) {
+    if (params.shouldCancel?.()) {
+      cancelled = true;
+      break;
+    }
+    const remaining = maxRows - allTags.length;
+    if (remaining <= 0) {
+      truncated = true;
+      break;
+    }
+    const page = await fetchPaginatedPublicTags({
+      pageSize: Math.min(100, remaining),
+      filters: params.filters,
+      cursorDoc: cursor,
+      searchContext: params.searchContext,
+    });
+    allTags.push(...page.tags);
+    Object.assign(allPrivateMap, page.privateMap);
+    params.onProgress?.(allTags.length);
+
+    cursor = page.lastDoc;
+    hasMore = page.hasMore && Boolean(page.lastDoc) && page.tags.length > 0;
+    if (hasMore && allTags.length >= maxRows) {
+      truncated = true;
+      break;
+    }
+  }
+
+  return { tags: allTags, privateMap: allPrivateMap, truncated, cancelled };
+}
+
+export async function adminRenewTagOneYear(tag: PublicTag): Promise<string> {
+  const nextExpiry = extendDateFromBaseIso(tag.renewalExpiresAt, 365);
+  const batch = writeBatch(db);
+  const ts = serverTimestamp();
+
+  batch.update(doc(db, 'publicTags', tag.publicToken), {
+    status: 'active',
+    renewalExpiresAt: nextExpiry,
+    updatedAt: ts,
+  });
+
+  if (tag.orgId) {
+    batch.update(doc(db, 'orgRoster', tag.publicToken), {
+      status: 'active',
+      updatedAt: ts,
+    });
+  }
+
+  try {
+    await batch.commit();
+    return nextExpiry;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `publicTags/${tag.publicToken}`);
+  }
+}
+
+export async function adminExtendGrace30Days(tag: PublicTag): Promise<string> {
+  const nextExpiry = extendDateFromBaseIso(tag.renewalExpiresAt, 30);
+  const nextStatus: TagStatus =
+    tag.status === 'expired' || tag.status === 'grace' ? 'grace' : tag.status;
+  const batch = writeBatch(db);
+  const ts = serverTimestamp();
+
+  batch.update(doc(db, 'publicTags', tag.publicToken), {
+    status: nextStatus,
+    renewalExpiresAt: nextExpiry,
+    updatedAt: ts,
+  });
+
+  if (tag.orgId) {
+    batch.update(doc(db, 'orgRoster', tag.publicToken), {
+      status: nextStatus,
+      updatedAt: ts,
+    });
+  }
+
+  try {
+    await batch.commit();
+    return nextExpiry;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `publicTags/${tag.publicToken}`);
+  }
+}
+
+export async function adminBulkUpdateTags(params: {
+  tags: PublicTag[];
+  action: TagBulkAction;
+}): Promise<{ updated: number; failed: number; errors: string[] }> {
+  const { tags, action } = params;
+  if (tags.length === 0) return { updated: 0, failed: 0, errors: [] };
+
+  // Max 2 writes per org-linked tag -> chunk at <= 80 tags (<= 160 writes per batch)
+  const CHUNK_SIZE = 80;
+  let updated = 0;
+  let failed = 0;
+  const errors: string[] = [];
+
+  for (let i = 0; i < tags.length; i += CHUNK_SIZE) {
+    const chunk = tags.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    const ts = serverTimestamp();
+
+    for (const tag of chunk) {
+      let nextStatus: TagStatus = tag.status;
+      const pubUpdate: Record<string, unknown> = { updatedAt: ts };
+
+      if (action === 'renew_1y') {
+        nextStatus = 'active';
+        pubUpdate.status = 'active';
+        pubUpdate.renewalExpiresAt = extendDateFromBaseIso(tag.renewalExpiresAt, 365);
+      } else if (action === 'extend_grace_30d') {
+        nextStatus = tag.status === 'expired' || tag.status === 'grace' ? 'grace' : tag.status;
+        pubUpdate.status = nextStatus;
+        pubUpdate.renewalExpiresAt = extendDateFromBaseIso(tag.renewalExpiresAt, 30);
+      } else if (action === 'pause') {
+        nextStatus = 'paused';
+        pubUpdate.status = 'paused';
+      } else if (action === 'revoke') {
+        nextStatus = 'revoked';
+        pubUpdate.status = 'revoked';
+      } else if (action === 'restore') {
+        nextStatus = tag.ownerId ? 'active' : 'unactivated';
+        pubUpdate.status = nextStatus;
+      }
+
+      batch.update(doc(db, 'publicTags', tag.publicToken), pubUpdate);
+      if (tag.orgId) {
+        batch.update(doc(db, 'orgRoster', tag.publicToken), {
+          status: nextStatus,
+          updatedAt: ts,
+        });
+      }
+    }
+
+    try {
+      await batch.commit();
+      updated += chunk.length;
+    } catch (error) {
+      failed += chunk.length;
+      errors.push(error instanceof Error ? error.message : 'Batch update failed.');
+    }
+  }
+
+  return { updated, failed, errors };
+}
+
