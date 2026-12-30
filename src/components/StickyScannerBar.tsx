@@ -223,41 +223,45 @@ export function StickyScannerBar({ variant = 'hero' }: Props) {
     <>
       {variant === 'hero' ? (
         /* ================================================================== */
-        /* LARGE 320px–340px SEARCH & 3-WAY SCANNER STAGE RIGHT BELOW MENU    */
+        /* WARM TACTILE 320px–340px SEARCH & 3-WAY SCANNER STAGE              */
         /* ================================================================== */
         <section
           aria-label="Instant QR Safety Tag Search and Scanner"
-          className="relative bg-slate-950 text-white border-b border-slate-800 overflow-hidden"
+          className="relative bg-[#0d4a46] text-[#fffdf9] border-b border-[#093633] overflow-hidden"
         >
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(20,184,166,0.22),_transparent_62%)]"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,_rgba(245,158,11,0.16),_transparent_55%),radial-gradient(ellipse_at_bottom_left,_rgba(45,212,191,0.12),_transparent_58%)]"
           />
 
           <div className="relative max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 min-h-[320px] sm:min-h-[340px] flex flex-col justify-center gap-6">
-            {/* Heading & Explainer */}
-            <div className="max-w-3xl space-y-2">
-              <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-teal-300">
-                <QrCode className="w-4 h-4 shrink-0" />
-                <span>Zero-Login Public Tag Scanner</span>
-                <span aria-hidden="true" className="text-slate-500">
-                  ·
-                </span>
-                <span className="text-slate-200">Scan QR, Token, or Tag Code</span>
+            {/* Heading & Editorial Lead */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+              <div className="lg:col-span-9 space-y-1.5">
+                <p className="font-mono text-xs text-[#fde68a] tracking-wide">
+                  Zero-Login Public Tag Scanner · Scan QR, Token, or Tag Code
+                </p>
+                <h2
+                  className="font-display text-2xl sm:text-3xl lg:text-[34px] font-bold tracking-tight text-[#fffdf9] leading-[1.15]"
+                  style={{ textWrap: 'balance' }}
+                >
+                  Found a parked vehicle or child safety tag? Search or scan right here.
+                </h2>
               </div>
-              <h2 className="font-display text-2xl sm:text-3xl lg:text-[34px] font-bold tracking-tight text-white leading-tight">
-                Found a parked vehicle or child safety tag? Search or scan right here.
-              </h2>
+              <div className="lg:col-span-3 lg:text-right text-xs text-[#d6eeea] flex items-center lg:justify-end gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-[#f59e0b] shrink-0" />
+                <span>OTP-verified · No app needed</span>
+              </div>
             </div>
 
-            {/* Large High-Contrast Search Console Card */}
-            <div className="bg-white rounded-2xl p-2.5 sm:p-3 shadow-xl border-2 border-teal-500/40">
+            {/* Warm Paper-White Tactile Search Console */}
+            <div className="bg-[#fffdf9] rounded-2xl p-2.5 sm:p-3 shadow-[0_20px_50px_-20px_rgba(9,54,51,0.65)] border border-[#e3d9c6]">
               <form
                 onSubmit={handleBarSubmit}
                 className="flex flex-col md:flex-row items-stretch gap-2.5 sm:gap-3"
               >
                 <div className="relative flex-1 min-w-0">
-                  <Search className="w-6 h-6 text-teal-800 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-6 h-6 text-[#0d4a46] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={queryText}
@@ -265,9 +269,9 @@ export function StickyScannerBar({ variant = 'hero' }: Props) {
                       setQueryText(e.target.value);
                       if (lookupError) setLookupError('');
                     }}
-                    placeholder="Type QRS-V4821, Token, or QR link..."
+                    placeholder="Type QRS-V4821, Public Token, or QR link…"
                     aria-label="Enter QR link, public token, or printed tag code"
-                    className="w-full h-16 sm:h-[72px] pl-13 pr-11 text-lg sm:text-2xl font-semibold tracking-wide text-slate-950 placeholder:text-slate-500 placeholder:font-normal bg-slate-50 focus:bg-white border-2 border-slate-300 focus:border-teal-700 rounded-xl focus:outline-none transition-colors"
+                    className="w-full h-16 sm:h-[72px] pl-13 pr-11 text-lg sm:text-2xl font-semibold tracking-tight text-[#102624] placeholder:text-[#5b716e] placeholder:font-normal bg-[#f7f3ec] focus:bg-white border-2 border-[#d8cbb5] focus:border-[#0d4a46] rounded-xl focus:outline-none transition-colors"
                   />
                   {queryText && (
                     <button
@@ -277,7 +281,7 @@ export function StickyScannerBar({ variant = 'hero' }: Props) {
                         setLookupError('');
                       }}
                       aria-label="Clear search text"
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-slate-600 hover:text-slate-950 rounded-lg hover:bg-slate-200"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-[#38504d] hover:text-[#102624] rounded-lg hover:bg-[#ede4d3] transition-colors"
                     >
                       <X className="w-5 h-5" />
                     </button>
@@ -288,7 +292,7 @@ export function StickyScannerBar({ variant = 'hero' }: Props) {
                   <button
                     type="submit"
                     disabled={lookingUp || !queryText.trim()}
-                    className="min-h-[56px] sm:h-[72px] px-5 sm:px-8 text-base sm:text-lg font-bold text-white bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 disabled:text-slate-600 rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                    className="min-h-[56px] sm:h-[72px] px-5 sm:px-8 text-base sm:text-lg font-bold text-[#102624] bg-[#f59e0b] hover:bg-[#d97706] disabled:bg-[#ede4d3] disabled:text-[#5b716e] rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shadow-xs"
                   >
                     {lookingUp ? (
                       <>
@@ -306,9 +310,9 @@ export function StickyScannerBar({ variant = 'hero' }: Props) {
                   <button
                     type="button"
                     onClick={() => openScannerTab('camera')}
-                    className="min-h-[56px] sm:h-[72px] px-4 sm:px-6 text-base sm:text-lg font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                    className="min-h-[56px] sm:h-[72px] px-4 sm:px-6 text-base sm:text-lg font-semibold text-[#fffdf9] bg-[#0d4a46] hover:bg-[#0a3a37] rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                   >
-                    <Camera className="w-5 h-5 text-teal-300 shrink-0" />
+                    <Camera className="w-5 h-5 text-[#fde68a] shrink-0" />
                     <span>Scan QR</span>
                   </button>
                 </div>
@@ -322,51 +326,50 @@ export function StickyScannerBar({ variant = 'hero' }: Props) {
                     <span>{lookupError}</span>
                   </div>
                 ) : (
-                  <span className="text-slate-700 font-medium">{detectedHint}</span>
+                  <span className="text-[#38504d] font-medium">{detectedHint}</span>
                 )}
-                <span className="inline-flex items-center gap-1.5 text-teal-800 font-medium">
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  OTP-verified contact · No app needed
+                <span className="font-mono text-[11px] text-[#0d4a46] font-semibold">
+                  Try sample code: QRS-V4821
                 </span>
               </div>
             </div>
 
-            {/* 3 Quick-Tap Way Selectors (Full Touch Targets on Mobile) */}
+            {/* 3 Tactile Quick-Tap Way Selector Tiles */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
                 onClick={() => openScannerTab('camera')}
-                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left flex items-center justify-between gap-3 transition-colors"
+                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[#0a3a37]/90 hover:bg-[#09322f] border border-[#246661] hover:border-[#f59e0b]/70 text-left flex items-center justify-between gap-3 transition-colors"
               >
-                <span className="flex items-center gap-2.5 text-sm font-semibold text-white">
-                  <Camera className="w-4 h-4 text-teal-300 shrink-0" />
+                <span className="flex items-center gap-2.5 text-sm font-semibold text-[#fffdf9]">
+                  <Camera className="w-4 h-4 text-[#fde68a] shrink-0" />
                   1. Scan QR Camera / Photo
                 </span>
-                <ArrowRight className="w-4 h-4 text-slate-300 shrink-0" />
+                <ArrowRight className="w-4 h-4 text-[#b4dad4] shrink-0" />
               </button>
 
               <button
                 type="button"
                 onClick={() => openScannerTab('token')}
-                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left flex items-center justify-between gap-3 transition-colors"
+                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[#0a3a37]/90 hover:bg-[#09322f] border border-[#246661] hover:border-[#f59e0b]/70 text-left flex items-center justify-between gap-3 transition-colors"
               >
-                <span className="flex items-center gap-2.5 text-sm font-semibold text-white">
-                  <KeyRound className="w-4 h-4 text-teal-300 shrink-0" />
+                <span className="flex items-center gap-2.5 text-sm font-semibold text-[#fffdf9]">
+                  <KeyRound className="w-4 h-4 text-[#fde68a] shrink-0" />
                   2. Lookup Public Token
                 </span>
-                <ArrowRight className="w-4 h-4 text-slate-300 shrink-0" />
+                <ArrowRight className="w-4 h-4 text-[#b4dad4] shrink-0" />
               </button>
 
               <button
                 type="button"
                 onClick={() => openScannerTab('tag_code')}
-                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left flex items-center justify-between gap-3 transition-colors"
+                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[#0a3a37]/90 hover:bg-[#09322f] border border-[#246661] hover:border-[#f59e0b]/70 text-left flex items-center justify-between gap-3 transition-colors"
               >
-                <span className="flex items-center gap-2.5 text-sm font-semibold text-white">
-                  <Hash className="w-4 h-4 text-teal-300 shrink-0" />
+                <span className="flex items-center gap-2.5 text-sm font-semibold text-[#fffdf9]">
+                  <Hash className="w-4 h-4 text-[#fde68a] shrink-0" />
                   3. Enter Tag Code (QRS-V…)
                 </span>
-                <ArrowRight className="w-4 h-4 text-slate-300 shrink-0" />
+                <ArrowRight className="w-4 h-4 text-[#b4dad4] shrink-0" />
               </button>
             </div>
           </div>
