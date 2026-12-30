@@ -90,6 +90,7 @@ import { CommsSimulatorDrawer } from './components/CommsSimulatorDrawer';
 import { PublicLandingPage } from './components/PublicLandingPage';
 import { StickyScannerBar } from './components/StickyScannerBar';
 import { TagStatusText } from './components/StatusText';
+import { UxMeasurementsPage } from './components/UxMeasurementsPage';
 
 const PENDING_PURCHASE_STORAGE_KEY = 'qrscan_pending_public_purchase_v1';
 
@@ -115,6 +116,7 @@ function getBreadcrumbMeta(pathname: string): BreadcrumbMeta {
     '/admin/abuse-queue': { group: 'Super Admin', page: 'Abuse Moderation' },
     '/admin/tag-lookup': { group: 'Super Admin', page: 'Support Tag Lookup' },
     '/admin/orders': { group: 'Super Admin', page: 'Orders & Payments' },
+    '/admin/ux-measurements': { group: 'Super Admin', page: 'UX Measurements' },
     '/finder-studio': { group: 'Tools', page: 'Mobile Finder Studio' },
   };
   return map[pathname] || { group: 'QR Scan', page: 'Dashboard' };
@@ -794,7 +796,17 @@ export default function App() {
         <footer className="border-t border-slate-200 bg-white py-5">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
             <span>QR Scan · Physical Safety Tag Platform</span>
-            <span>Instant digital QR + physical waterproof sticker included</span>
+            <div className="flex flex-wrap items-center gap-4">
+              <span>Instant digital QR + physical waterproof sticker included</span>
+              {isAdmin && (
+                <Link
+                  to="/admin/ux-measurements"
+                  className="font-semibold text-teal-800 hover:text-teal-950"
+                >
+                  UX Measurements
+                </Link>
+              )}
+            </div>
           </div>
         </footer>
       </div>
@@ -809,6 +821,7 @@ export default function App() {
       <PublicLandingPage
         isSignedIn={Boolean(user)}
         dashboardPath={defaultDashboardPath}
+        showUxMeasurementsLink={isAdmin}
         signingIn={signingIn}
         authError={authError}
         onLogin={handleLogin}
@@ -1440,6 +1453,25 @@ export default function App() {
                   )
                 }
               />
+              <Route
+                path="/admin/ux-measurements"
+                element={
+                  isAdmin ? (
+                    <UxMeasurementsPage onNotify={notify} />
+                  ) : (
+                    <Navigate to={defaultDashboardPath} replace />
+                  )
+                }
+              />
+              <Route
+                path="/ux-measurements"
+                element={
+                  <Navigate
+                    to={isAdmin ? '/admin/ux-measurements' : defaultDashboardPath}
+                    replace
+                  />
+                }
+              />
 
               {/* Mobile Finder QA Studio */}
               <Route path="/finder-studio" element={finderStudioView} />
@@ -1461,6 +1493,29 @@ export default function App() {
             </Routes>
           )}
         </main>
+
+        {/* Quiet Authenticated Workspace Footer */}
+        <footer className="border-t border-slate-200 bg-white mt-auto">
+          <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <span>QR Scan · Privacy-First Physical Safety Tag Platform</span>
+            <div className="flex flex-wrap items-center gap-4">
+              <Link to="/public" className="hover:text-slate-900 font-medium">
+                Public Homepage
+              </Link>
+              <Link to="/buy" className="hover:text-slate-900 font-medium">
+                Buy QR Tag
+              </Link>
+              {isAdmin && (
+                <Link
+                  to="/admin/ux-measurements"
+                  className="font-semibold text-teal-800 hover:text-teal-950"
+                >
+                  UX Measurements
+                </Link>
+              )}
+            </div>
+          </div>
+        </footer>
       </div>
 
       {/* Interactive Communications Simulator Drawer */}

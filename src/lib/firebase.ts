@@ -40,18 +40,25 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
+  const isProd = import.meta.env.PROD;
+  const redactEmail = (email?: string | null): string | null => {
+    if (!email) return null;
+    if (!isProd) return email;
+    const [, domain] = email.split('@');
+    return domain ? `***@${domain}` : '***';
+  };
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid ?? null,
-      email: auth.currentUser?.email ?? null,
+      email: redactEmail(auth.currentUser?.email),
       emailVerified: auth.currentUser?.emailVerified ?? null,
       isAnonymous: auth.currentUser?.isAnonymous ?? null,
       tenantId: auth.currentUser?.tenantId ?? null,
       providerInfo:
         auth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
-          email: provider.email,
+          email: redactEmail(provider.email),
         })) || [],
     },
     operationType,

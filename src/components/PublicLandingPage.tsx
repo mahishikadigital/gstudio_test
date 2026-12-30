@@ -34,6 +34,7 @@ import societyRolloutImg from '../assets/images/story_society_rollout_1796544822
 interface Props {
   isSignedIn?: boolean;
   dashboardPath?: string;
+  showUxMeasurementsLink?: boolean;
   signingIn: boolean;
   authError: string;
   onLogin: () => void;
@@ -127,6 +128,7 @@ function ResilientEditorialImage({
 export function PublicLandingPage({
   isSignedIn = false,
   dashboardPath = '/owner/family-tags',
+  showUxMeasurementsLink = false,
   signingIn,
   authError,
   onLogin,
@@ -1138,6 +1140,14 @@ export function PublicLandingPage({
             >
               Create Free Account
             </button>
+            {showUxMeasurementsLink && (
+              <Link
+                to="/admin/ux-measurements"
+                className="hover:text-teal-950 font-semibold text-teal-800"
+              >
+                UX Measurements
+              </Link>
+            )}
           </div>
         </div>
       </footer>

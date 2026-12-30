@@ -1581,8 +1581,10 @@ export async function generateNonSequentialTagBatch(params: {
 }): Promise<{ batchCode: string; rows: GeneratedTagExportRow[] }> {
   const qty = Math.max(1, Math.min(25, Math.floor(params.quantity)));
   const batchId = sanitizeId(`batch_${generatePublicToken(6).toLowerCase()}`, 64);
+  const batchRand = new Uint32Array(1);
+  crypto.getRandomValues(batchRand);
   const batchCode = `${params.category === 'vehicle' ? 'VEH' : 'CHD'}-${new Date().getFullYear()}-${String(
-    Math.floor(100 + Math.random() * 900),
+    100 + (batchRand[0] % 900),
   )}`;
 
   const batch = writeBatch(db);
@@ -2050,8 +2052,10 @@ export async function purchasePaidTagPack(params: {
       ? Math.round(params.amountOverrideInr)
       : pack.priceInr;
   const orderId = sanitizeId(`ord_${generatePublicToken(8).toLowerCase()}`, 64);
+  const payRand = new Uint32Array(1);
+  crypto.getRandomValues(payRand);
   const paymentRef = clampStr(
-    params.paymentRef || `PAY-${Math.floor(100000 + Math.random() * 900000)}`,
+    params.paymentRef || `PAY-${100000 + (payRand[0] % 900000)}`,
     40,
   );
   const { masked: phoneMasked } = maskPhoneNumber(params.buyerPhoneRaw);
@@ -2153,7 +2157,12 @@ export async function fetchOrders(uid: string, isAdmin: boolean): Promise<TagOrd
 }
 
 export function downloadCsvFile(filename: string, headers: string[], rows: string[][]): void {
-  const escape = (cell: string) => `"${String(cell ?? '').replace(/"/g, '""')}"`;
+  const escape = (cell: string) => {
+    const raw = String(cell ?? '');
+    // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR)
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   const csv = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);

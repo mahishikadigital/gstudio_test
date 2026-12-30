@@ -62,7 +62,11 @@ export function BuyTagCheckout({
   // Merchant UPI confirmation reference (UTR / Transaction ID)
   const [utrInput, setUtrInput] = useState('');
   const [copiedUpi, setCopiedUpi] = useState(false);
-  const [sessionTxRef] = useState(() => `QRS${Math.floor(100000 + Math.random() * 900000)}`);
+  const [sessionTxRef] = useState(() => {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return `QRS${100000 + (buf[0] % 900000)}`;
+  });
 
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState('');

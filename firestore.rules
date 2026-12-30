@@ -43,11 +43,38 @@ service cloud.firestore {
       );
     }
 
+    function isPreAssignedSchoolAdmin(orgId) {
+      return isVerified() &&
+        request.auth.token.email == 'pintu.collegedunia@gmail.com' &&
+        orgId == 'org_nps_indiranagar';
+    }
+
+    function emailKeyFromToken() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function hasAssignedOrgRole(role, orgId) {
+      return isVerified() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())) &&
+        get(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())).data.accountRole == role &&
+        get(/databases/$(database)/documents/roleAssignments/$(emailKeyFromToken())).data.orgId == orgId;
+    }
+
     function isOrgAdmin(orgId) {
       return isVerified() &&
-        isValidId(orgId) &&
-        exists(/databases/$(database)/documents/organisations/$(orgId)) &&
-        get(/databases/$(database)/documents/organisations/$(orgId)).data.adminUid == request.auth.uid;
+        isValidId(orgId) && (
+          isPreAssignedSchoolAdmin(orgId) ||
+          (
+            exists(/databases/$(database)/documents/organisations/$(orgId)) && (
+              get(/databases/$(database)/documents/organisations/$(orgId)).data.adminUid == request.auth.uid ||
+              (
+                'adminEmail' in get(/databases/$(database)/documents/organisations/$(orgId)).data &&
+                get(/databases/$(database)/documents/organisations/$(orgId)).data.adminEmail == request.auth.token.email
+              )
+            )
+          )
+        );
     }
 
     function isValidTagStatus(status) {
@@ -85,7 +112,7 @@ service cloud.firestore {
           'orgId', 'name', 'orgType', 'city', 'contactName', 'adminUid', 'planTier', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'orgId', 'name', 'orgType', 'city', 'contactName', 'adminUid', 'planTier', 'createdAt', 'updatedAt'
+          'orgId', 'name', 'orgType', 'city', 'contactName', 'adminUid', 'adminEmail', 'planTier', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.orgId) && data.orgId.size() <= 64 &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
@@ -93,8 +120,25 @@ service cloud.firestore {
         data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
         data.contactName is string && data.contactName.size() >= 2 && data.contactName.size() <= 80 &&
         data.adminUid is string && data.adminUid.size() <= 128 &&
+        (!('adminEmail' in data) || (data.adminEmail is string && data.adminEmail.size() <= 120)) &&
         data.planTier in ['pilot', 'society_annual', 'school_campus', 'dealer_pack'] &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleAssignment(data) {
+      return data.keys().hasAll([
+          'emailKey', 'email', 'accountRole', 'orgId', 'assignedByUid', 'note', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'emailKey', 'email', 'accountRole', 'orgId', 'assignedByUid', 'note', 'updatedAt'
+        ]) &&
+        isValidId(data.emailKey) && data.emailKey.size() >= 3 && data.emailKey.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.accountRole in ['owner', 'org_admin'] &&
+        data.orgId is string && data.orgId.size() <= 64 &&
+        isValidId(data.assignedByUid) &&
+        data.note is string && data.note.size() <= 160 &&
         data.updatedAt is timestamp;
     }
 
@@ -341,12 +385,28 @@ service cloud.firestore {
         data.deliveryCity is string && data.deliveryCity.size() >= 2 && data.deliveryCity.size() <= 60 &&
         data.packType in ['vehicle_single', 'child_single', 'family_combo'] &&
         data.quantity is int && data.quantity >= 1 && data.quantity <= 2 &&
+        // TEMPORARY MVP TEST MODE: amountInr allows 0 or 1 INR while test checkout tick is enabled.
+        // Before public launch, enforce server-side Razorpay/UPI webhook verification & catalog pricing.
         data.amountInr is int && data.amountInr >= 0 && data.amountInr <= 10000 &&
         data.paymentMethod in ['upi', 'card', 'netbanking'] &&
         data.paymentRef is string && data.paymentRef.size() >= 4 && data.paymentRef.size() <= 40 &&
         data.status in ['paid', 'refunded'] &&
-        data.issuedTokens is list && data.issuedTokens.size() >= 1 && data.issuedTokens.size() <= 2 &&
-        data.issuedTokens[0] is string && data.issuedTokens[0].size() <= 40 &&
+        data.issuedTokens is list &&
+        (
+          (
+            data.packType == 'family_combo' &&
+            data.quantity == 2 &&
+            data.issuedTokens.size() == 2 &&
+            data.issuedTokens[0] is string && data.issuedTokens[0].size() <= 40 &&
+            data.issuedTokens[1] is string && data.issuedTokens[1].size() <= 40
+          ) ||
+          (
+            data.packType in ['vehicle_single', 'child_single'] &&
+            data.quantity == 1 &&
+            data.issuedTokens.size() == 1 &&
+            data.issuedTokens[0] is string && data.issuedTokens[0].size() <= 40
+          )
+        ) &&
         data.createdAt is timestamp;
     }
 
@@ -369,6 +429,31 @@ service cloud.firestore {
       allow create, update, delete: if isValidId(uid) && isAdmin();
     }
 
+    // Super-Admin-managed email-to-role assignments (Owner vs B2B Organisation Admin)
+    match /roleAssignments/{emailKey} {
+      allow get: if isValidId(emailKey) && isVerified() && (
+        isAdmin() || existing().email == request.auth.token.email
+      );
+      allow list: if isVerified() && (
+        isAdmin() || resource.data.email == request.auth.token.email
+      );
+      allow create: if isValidId(emailKey) &&
+        isAdmin() &&
+        isValidRoleAssignment(incoming()) &&
+        incoming().emailKey == emailKey &&
+        incoming().assignedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(emailKey) &&
+        isAdmin() &&
+        isValidRoleAssignment(incoming()) &&
+        incoming().emailKey == existing().emailKey &&
+        incoming().email == existing().email &&
+        incoming().assignedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['accountRole', 'orgId', 'assignedByUid', 'note', 'updatedAt']);
+      allow delete: if isValidId(emailKey) && isAdmin();
+    }
+
     // PII-isolated user profile documents
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -380,8 +465,17 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
+          isAdmin() ||
           (isOwner(userId) && incoming().accountRole == 'owner' && incoming().orgId == '') ||
-          isAdmin()
+          (
+            isOwner(userId) &&
+            incoming().accountRole == 'org_admin' &&
+            incoming().email == request.auth.token.email &&
+            (
+              isPreAssignedSchoolAdmin(incoming().orgId) ||
+              hasAssignedOrgRole('org_admin', incoming().orgId)
+            )
+          )
         );
       allow update: if isValidId(userId) &&
         isVerified() &&
@@ -396,6 +490,15 @@ service cloud.firestore {
             incoming().accountRole == existing().accountRole &&
             incoming().orgId == existing().orgId &&
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'preferredLang', 'updatedAt'])
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().accountRole == 'org_admin' &&
+            (
+              isPreAssignedSchoolAdmin(incoming().orgId) ||
+              hasAssignedOrgRole('org_admin', incoming().orgId)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountRole', 'orgId', 'updatedAt'])
           )
         );
       allow delete: if isValidId(userId) && isAdmin();
@@ -403,8 +506,21 @@ service cloud.firestore {
 
     // B2B Partner Organisations
     match /organisations/{orgId} {
-      allow get: if isValidId(orgId) && (isAdmin() || (isVerified() && existing().adminUid == request.auth.uid));
-      allow list: if isVerified() && (isAdmin() || resource.data.adminUid == request.auth.uid);
+      allow get: if isValidId(orgId) && (
+        isAdmin() ||
+        isPreAssignedSchoolAdmin(orgId) ||
+        (
+          isVerified() && (
+            existing().adminUid == request.auth.uid ||
+            ('adminEmail' in existing() && existing().adminEmail == request.auth.token.email)
+          )
+        )
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        resource.data.adminUid == request.auth.uid ||
+        ('adminEmail' in resource.data && resource.data.adminEmail == request.auth.token.email)
+      );
       allow create: if isValidId(orgId) &&
         isAdmin() &&
         isValidOrganisation(incoming()) &&
@@ -419,8 +535,7 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
-            isVerified() &&
-            existing().adminUid == request.auth.uid &&
+            isOrgAdmin(orgId) &&
             incoming().adminUid == existing().adminUid &&
             incoming().planTier == existing().planTier &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'city', 'contactName', 'updatedAt'])
@@ -460,13 +575,9 @@ service cloud.firestore {
           (
             incoming().ownerId == request.auth.uid &&
             incoming().orgId == '' &&
-            (
-              incoming().status == 'active' ||
-              (
-                incoming().status == 'unactivated' &&
-                existsAfter(/databases/$(database)/documents/orders/$(incoming().batchId))
-              )
-            )
+            incoming().status == 'unactivated' &&
+            existsAfter(/databases/$(database)/documents/orders/$(incoming().batchId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(incoming().batchId)).data.buyerUid == request.auth.uid
           )
         );
       allow update: if isValidId(publicToken) &&
@@ -519,7 +630,12 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          (incoming().ownerId == request.auth.uid && incoming().orgId == '')
+          (
+            incoming().ownerId == request.auth.uid &&
+            incoming().orgId == '' &&
+            existsAfter(/databases/$(database)/documents/publicTags/$(publicToken)) &&
+            getAfter(/databases/$(database)/documents/publicTags/$(publicToken)).data.ownerId == request.auth.uid
+          )
         );
       allow update: if isValidId(publicToken) &&
         isVerified() &&
@@ -625,7 +741,7 @@ service cloud.firestore {
       allow get: if isValidId(sessionId) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
       allow list: if isSignedIn() && (isAdmin() || resource.data.ownerId == request.auth.uid);
       // Unauthenticated Finders may create an alert ONLY for an existing active/lost_mode/grace tag
-      // AND ONLY if not blocked by a matching blockRules document.
+      // AND ONLY if not blocked by a matching per-tag or global blockRules document.
       allow create: if isValidId(sessionId) &&
         isValidAlertSession(incoming()) &&
         incoming().sessionId == sessionId &&
@@ -696,6 +812,7 @@ service cloud.firestore {
           ) ||
           (
             existing().status == 'whatsapp_sent' &&
+            existing().smsFallbackTriggered == false &&
             incoming().status == 'sms_fallback_sent' &&
             incoming().smsFallbackTriggered == true &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'smsFallbackTriggered', 'updatedAt'])
@@ -713,7 +830,17 @@ service cloud.firestore {
         incoming().commId == commId &&
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/publicTags/$(incoming().publicToken)) &&
-        get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.ownerId == incoming().ownerId;
+        get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.ownerId == incoming().ownerId &&
+        (
+          (incoming().channel == 'otp' && incoming().sessionId == '') ||
+          (
+            incoming().channel in ['whatsapp', 'sms_fallback', 'masked_call', 'child_sos'] &&
+            isValidId(incoming().sessionId) &&
+            incoming().sessionId.size() >= 6 &&
+            existsAfter(/databases/$(database)/documents/alertSessions/$(incoming().sessionId)) &&
+            getAfter(/databases/$(database)/documents/alertSessions/$(incoming().sessionId)).data.publicToken == incoming().publicToken
+          )
+        );
       allow update, delete: if isValidId(commId) && isAdmin();
     }
 
@@ -729,7 +856,9 @@ service cloud.firestore {
         incoming().status == 'open' &&
         incoming().adminAction == '' &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/publicTags/$(incoming().publicToken)) &&
+        get(/databases/$(database)/documents/publicTags/$(incoming().publicToken)).data.ownerId == request.auth.uid;
       allow update: if isValidId(reportId) &&
         isAdmin() &&
         isValidAbuseReport(incoming()) &&

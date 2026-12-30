@@ -24,7 +24,9 @@ export function CommsSimulatorDrawer({
   if (!open) return null;
 
   const generateFreshDevice = () => {
-    const rand = Math.random().toString(16).slice(2, 8);
+    const bytes = new Uint8Array(3);
+    crypto.getRandomValues(bytes);
+    const rand = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     onChangeFingerprint(`fnd_${rand}`);
   };
 
